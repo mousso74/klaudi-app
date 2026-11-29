@@ -21,7 +21,7 @@ let browser, W, A, APP, APP_LOKAL;
 before(async () => {
   A = await attrappe();
   A.claudeAntwort = () => VORLAGE;
-  W = await worker({ APP_PASSWORT: PASSWORT, ANTHROPIC_API_KEY: ANTHROPIC_KEY, APP_SECRET, VERIFY_TOKEN, WA_TOKEN: 'wa-token', WA_PHONE_ID: '555', ANTHROPIC_URL: A.url, GRAPH_URL: A.url, APP_ORIGIN: 'https://mousso74.github.io' });
+  W = await worker({ APP_PASSWORT: PASSWORT, ANTHROPIC_API_KEY: ANTHROPIC_KEY, APP_SECRET, VERIFY_TOKEN, WA_TOKEN: 'wa-token', WA_PHONE_ID: '555', ANTHROPIC_URL: A.url, GRAPH_URL: A.url, STT_URL: A.url + '/stt', APP_ORIGIN: 'https://mousso74.github.io' });
   APP = await appServer({ server: W.url });
   APP_LOKAL = await appServer();
   browser = await chromium.launch();
@@ -159,6 +159,22 @@ test('Zwei iPhones: Anmeldung, Startpaket, Sync, Löschen, WhatsApp, Claude übe
   assert.match(feed, /BEGIN:VCALENDAR[\s\S]*Testhaus Alpha · Abnahme Elektro/);
   await a.p.click('#blatt [data-a="zu"]');
   await a.p.click('#k-home');
+
+  // Gmail verbinden: Skript holen, eine Mail kommt über den geheimen Link, A ordnet sie mit Claude ein
+  await a.p.click('#f-mehr'); await a.p.click('#blatt [data-m="einst"]');
+  await a.p.click('#blatt [data-a="gmail"]');
+  await sichtbar(a.p, '#gm-skript');
+  const skript = await a.p.inputValue('#gm-skript');
+  const ziel = skript.match(/const KLAUDI = '([^']+)'/)[1];
+  await a.p.click('#blatt [data-a="zu"]');
+  const vorMail = A.claude.length;
+  A.claudeAntwort = () => ({ ...VORLAGE, titel: 'Mail Abnahme', zusammenfassung: 'Erika fragt per Mail nach der Abnahme.', entwuerfe: [{ kontakt_id: 'k_1', empfaenger: 'Erika Elektro', kanal: 'mail', betreff: 'Re: Abnahme', text: 'Freitag passt.' }] });
+  const rm = await fetch(ziel, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nachrichten: [{ id: 'mail1', von: 'Erika Elektro', email: 'erika@example.com', cc: '', betreff: 'Abnahme', text: 'Passt Freitag für die Abnahme?', zeit: new Date().toISOString(), anhaenge: [] }] }) });
+  assert.equal(rm.status, 200);
+  await abgleichen(a.p);
+  await text(a.p, 'Erika fragt per Mail nach der Abnahme.');
+  assert.match(JSON.stringify(A.claude.slice(vorMail).map(x => x.body.messages)), /E-Mail erika@example.com/);
+  A.claudeAntwort = () => VORLAGE;
 
   // Abmelden auf B → Anmeldung erscheint, Sitzung ist ungültig
   await b.p.click('#f-mehr'); await b.p.click('#blatt [data-m="einst"]');

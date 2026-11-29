@@ -14,6 +14,8 @@
 const TAG = 24 * 60 * 60 * 1000;
 const SITZUNG_TAGE = 400;
 const MAX_BILD = 4 * 1024 * 1024;
+const MAX_AUDIO = 20 * 1024 * 1024;        // Sprachnachricht / Mailbox-Aufnahme
+const STT_MODELL = '@cf/openai/whisper-large-v3-turbo';
 const TEIL = 500 * 1024;             // große Einträge (Fotos) werden in Stücke dieser Länge geteilt
 const SEITE_ZEILEN = 200;            // pro Abruf höchstens so viele Einträge …
 const SEITE_BYTES = 6 * 1024 * 1024; // … oder ungefähr so viele Bytes
@@ -80,6 +82,17 @@ export default {
       const k = (await env.DB.prepare(`SELECT v FROM meta WHERE k = 'kal'`).first())?.v;
       if (!k || !gleich(kal[1], k)) return new Response('Nicht gefunden', { status: 404 });
       return new Response(await kalenderIcs(env), { headers: { 'Content-Type': 'text/calendar; charset=utf-8', 'Cache-Control': 'no-cache' } });
+    }
+
+    // ---------- Gmail-Eingang (Apps-Script im eigenen Gmail schickt neue Mails, geheimer Schlüssel im Pfad) ----------
+    const post = url.pathname.match(/^\/eingang\/mail\/([0-9a-f]{32,64})$/);
+    if (post && req.method === 'POST') {
+      const k = (await env.DB.prepare(`SELECT v FROM meta WHERE k = 'mail'`).first())?.v;
+      if (!k || !gleich(post[1], k)) return new Response('Nicht gefunden', { status: 404 });
+      const { nachrichten = [] } = await req.json().catch(() => ({}));
+      let neu = 0;
+      for (const n of nachrichten.slice(0, 50)) if (await mailAblegen(env, n)) neu++;
+      return json({ ok: true, neu });
     }
 
     // ---------- Anmeldung ----------
@@ -204,7 +217,16 @@ export default {
       return json({ url: `${url.origin}/kalender/${k}.ics` });
     }
 
-    if (url.pathname === '/api/status') return json({ ok: true, version: 4, claude: !!env.ANTHROPIC_API_KEY, whatsapp: !!(env.WA_TOKEN && env.WA_PHONE_ID) });
+    // ---------- Gmail verbinden: fertiges Apps-Script mit geheimem Link ----------
+    if (url.pathname === '/api/mailskript' && (req.method === 'GET' || req.method === 'POST')) {
+      const neu = req.method === 'POST' && (await req.json().catch(() => ({}))).neu;
+      if (neu) await env.DB.prepare(`DELETE FROM meta WHERE k = 'mail'`).run();
+      await env.DB.prepare(`INSERT OR IGNORE INTO meta (k, v) VALUES ('mail', ?)`).bind(zufall(24)).run();
+      const k = (await env.DB.prepare(`SELECT v FROM meta WHERE k = 'mail'`).first()).v;
+      return json({ skript: mailSkript(`${url.origin}/eingang/mail/${k}`) });
+    }
+
+    if (url.pathname === '/api/status') return json({ ok: true, version: 5, claude: !!env.ANTHROPIC_API_KEY, abschreiben: !!(env.AI || env.STT_URL), whatsapp: !!(env.WA_TOKEN && env.WA_PHONE_ID) });
 
     return json({ fehler: 'Unbekannter Pfad' }, 404);
   }
@@ -283,6 +305,88 @@ async function kalenderIcs(env) {
   return icsBauen(termine.filter(t => (t.datum || '') >= ab), projekte, profil, env.APP_ORIGIN ? env.APP_ORIGIN + (env.APP_PFAD || '/klaudi-app/') : '');
 }
 
+// ---------- Sprache abschreiben (Workers AI Whisper, im Free-Tarif ca. 200 Minuten am Tag) ----------
+export function base64(bytes) {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+async function abschreiben(env, bytes) {
+  if (!bytes?.length || bytes.length > MAX_AUDIO) return '';
+  const eingabe = { audio: base64(bytes), language: 'de', task: 'transcribe' };
+  if (env.STT_URL) { // nur Tests
+    const r = await fetch(env.STT_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ modell: STT_MODELL, ...eingabe }) });
+    return String((await r.json()).text || '').trim();
+  }
+  if (!env.AI) return '';
+  const r = await env.AI.run(STT_MODELL, eingabe);
+  return String(r?.text || '').trim();
+}
+
+// ---------- Gmail: eine Mail als Eingang ablegen; Mailbox-Aufnahmen (Audio-Anhang) werden abgeschrieben ----------
+const TEL_RE = /(?:\+|00)?\d[\d\s/()-]{6,}\d/;
+async function mailAblegen(env, n) {
+  if (!n?.id) return false;
+  const id = 'gm_' + String(n.id).replace(/[^\w-]/g, '').slice(0, 60);
+  if (await env.DB.prepare('SELECT 1 FROM daten WHERE s = ? AND id = ?').bind('eingang', id).first()) return false;
+  const anh = Array.isArray(n.anhaenge) ? n.anhaenge : [];
+  const audio = anh.find(a => /^audio\//.test(a.mime || '') || /\.(wav|mp3|m4a|ogg)$/i.test(a.name || ''));
+  const bilder = anh.filter(a => /^image\/(jpeg|png|webp|heic)/.test(a.mime || '') && a.daten && a.daten.length < MAX_BILD * 1.4).slice(0, 4);
+  const betreff = String(n.betreff || '').slice(0, 300), text = String(n.text || '').slice(0, 12000);
+  const e = { id, richtung: 'ein', kanal: 'mail', von: String(n.von || n.email || '').slice(0, 120), email: String(n.email || '').toLowerCase().slice(0, 200), tel: '', kontaktId: '', projektId: '',
+    betreff, text: (betreff ? 'Betreff: ' + betreff + '\n\n' : '') + text, fotos: bilder.map(a => `data:${a.mime};base64,${a.daten}`), zeit: new Date(n.zeit || Date.now()).toISOString(), status: 'neu', roh: true };
+  if (n.cc) e.cc = String(n.cc).slice(0, 500);
+  if (audio?.daten) {
+    // Mailbox (z.B. sipgate-Voicemail per Mail): Anrufernummer aus Betreff oder Text, Aufnahme abschreiben
+    const bytes = Uint8Array.from(atob(audio.daten), c => c.charCodeAt(0));
+    const abgeschrieben = await abschreiben(env, bytes).catch(() => '');
+    const nr = (betreff.match(TEL_RE) || text.match(TEL_RE) || [''])[0].replace(/[^\d+]/g, '');
+    e.kanal = 'tel';
+    e.tel = nr ? '+' + nummer(nr) : '';
+    e.von = e.tel || 'Mailbox';
+    e.email = '';
+    e.text = abgeschrieben ? '[Mailbox] ' + abgeschrieben : '[Mailbox-Nachricht – Aufnahme konnte nicht abgeschrieben werden]';
+    e.sprachnachricht = true;
+  }
+  await schreiben(env, { s: 'eingang', id, t: 1, geloescht: false, obj: e }, 'server');
+  return true;
+}
+
+// Fertiges Google-Apps-Script: läuft in Armins eigenem Gmail, keine Google-App, keine Freigabe durch Google nötig
+export function mailSkript(ziel) {
+  return `// klaudi: neue Mails aus deinem Posteingang an klaudi schicken.
+// Einmal einrichten: Funktion „einrichten“ auswählen, Ausführen, Zugriff erlauben. Danach läuft es alle 5 Minuten.
+const KLAUDI = '${ziel}';
+const SUCHE = 'in:inbox -category:promotions -category:social -category:forums';
+
+function einrichten() {
+  ScriptApp.getProjectTriggers().forEach(t => ScriptApp.deleteTrigger(t));
+  ScriptApp.newTrigger('abholen').timeBased().everyMinutes(5).create();
+  PropertiesService.getUserProperties().setProperty('seit', String(Math.floor(Date.now() / 1000) - 3600));
+  abholen();
+}
+
+function abholen() {
+  const props = PropertiesService.getUserProperties();
+  const seit = Number(props.getProperty('seit')) || Math.floor(Date.now() / 1000) - 3600;
+  const jetzt = Math.floor(Date.now() / 1000);
+  const ich = Session.getActiveUser().getEmail().toLowerCase();
+  const threads = GmailApp.search(SUCHE + ' after:' + (seit - 600), 0, 50);
+  for (const th of threads) for (const m of th.getMessages()) {
+    if (m.getDate().getTime() / 1000 < seit - 600) continue;
+    const von = m.getFrom(), email = ((von.match(/<([^>]+)>/) || [])[1] || von).trim().toLowerCase();
+    if (email === ich) continue;
+    const anhaenge = m.getAttachments({ includeInlineImages: false }).filter(a => a.getSize() < 8 * 1024 * 1024).slice(0, 5)
+      .map(a => ({ name: a.getName(), mime: a.getContentType(), daten: Utilities.base64Encode(a.getBytes()) }));
+    const n = { id: m.getId(), von: von.replace(/<[^>]+>/, '').replace(/"/g, '').trim(), email, cc: m.getCc(), betreff: m.getSubject(), text: m.getPlainBody().slice(0, 12000), zeit: m.getDate().toISOString(), anhaenge };
+    const r = UrlFetchApp.fetch(KLAUDI, { method: 'post', contentType: 'application/json', payload: JSON.stringify({ nachrichten: [n] }), muteHttpExceptions: true });
+    if (r.getResponseCode() !== 200) throw new Error('klaudi antwortet nicht: ' + r.getResponseCode());
+  }
+  props.setProperty('seit', String(jetzt));
+}
+`;
+}
+
 async function lesen(env, s, id) {
   const z = await env.DB.prepare('SELECT s, id, t, st, geloescht, obj, teile FROM daten WHERE s = ? AND id = ?').bind(s, id).first();
   return z ? zeileLesen(env, z) : null;
@@ -308,7 +412,11 @@ async function nachrichtAblegen(env, m, name) {
     const bild = await medienLaden(env, m.image?.id).catch(() => null);
     if (bild) e.fotos.push(bild); else e.text += (e.text ? '\n' : '') + '[Foto konnte nicht geladen werden]';
   }
-  else if (m.type === 'audio') e.text = '[Sprachnachricht – bitte in WhatsApp anhören]';
+  else if (m.type === 'audio') {
+    const text = await medienLaden(env, m.audio?.id, { roh: true }).then(a => a && abschreiben(env, a.bytes)).catch(() => '');
+    e.text = text ? '[Sprachnachricht] ' + text : '[Sprachnachricht – bitte in WhatsApp anhören]';
+    e.sprachnachricht = true;
+  }
   else if (m.type === 'document') e.text = `[Dokument: ${m.document?.filename || 'Datei'}] ${m.document?.caption || ''}`.trim();
   else if (m.type === 'location') e.text = `[Standort: ${m.location?.name || ''} ${m.location?.address || ''} ${m.location?.latitude},${m.location?.longitude}]`;
   else if (m.type === 'button' || m.type === 'interactive') e.text = m.button?.text || m.interactive?.button_reply?.title || m.interactive?.list_reply?.title || '';
@@ -318,13 +426,14 @@ async function nachrichtAblegen(env, m, name) {
   await schreiben(env, { s: 'eingang', id: e.id, t: 1, geloescht: false, obj: e }, 'server');
 }
 
-async function medienLaden(env, id) {
+async function medienLaden(env, id, { roh = false } = {}) {
   if (!id) return null;
   const v = env.GRAPH_VERSION || 'v23.0';
   const meta = await (await fetch(`${env.GRAPH_URL || 'https://graph.facebook.com'}/${v}/${id}`, { headers: { Authorization: 'Bearer ' + env.WA_TOKEN } })).json();
-  if (!meta.url || (meta.file_size && meta.file_size > MAX_BILD)) return null;
+  if (!meta.url || (meta.file_size && meta.file_size > (roh ? MAX_AUDIO : MAX_BILD))) return null;
   const r = await fetch(meta.url, { headers: { Authorization: 'Bearer ' + env.WA_TOKEN } });
   const buf = new Uint8Array(await r.arrayBuffer());
+  if (roh) return { bytes: buf, mime: meta.mime_type || '' };
   let bin = '';
   for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
   return `data:${meta.mime_type || 'image/jpeg'};base64,${btoa(bin)}`;

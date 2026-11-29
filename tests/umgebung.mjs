@@ -18,7 +18,7 @@ const freierPort = () => new Promise(ok => { const s = http.createServer(); s.li
 // Attrappe für api.anthropic.com und graph.facebook.com
 export async function attrappe() {
   const port = await freierPort();
-  const a = { port, url: `http://127.0.0.1:${port}`, claude: [], graph: [], claudeAntwort: null };
+  const a = { port, url: `http://127.0.0.1:${port}`, claude: [], graph: [], stt: [], sttText: 'Hallo, hier ist Berger, bitte zurückrufen.', claudeAntwort: null };
   a.server = http.createServer(async (req, res) => {
     let body = ''; for await (const c of req) body += c;
     const send = (status, obj, typ = 'application/json') => { res.writeHead(status, { 'content-type': typ, 'request-id': 'req_test' }); res.end(typeof obj === 'string' || Buffer.isBuffer(obj) ? obj : JSON.stringify(obj)); };
@@ -28,6 +28,7 @@ export async function attrappe() {
       const inhalt = a.claudeAntwort ? a.claudeAntwort(b) : { ok: true };
       return send(200, { id: 'msg_test', type: 'message', role: 'assistant', model: b.model, stop_reason: 'end_turn', content: [{ type: 'text', text: typeof inhalt === 'string' ? inhalt : JSON.stringify(inhalt) }], usage: { input_tokens: 1, output_tokens: 1 } });
     }
+    if (req.url === '/stt') { const b = JSON.parse(body || '{}'); a.stt.push(b); return send(200, { text: a.sttText }); }
     a.graph.push({ url: req.url, method: req.method, headers: req.headers, body });
     if (req.url.endsWith('/messages')) return send(200, { messages: [{ id: 'wamid.raus' + a.graph.length }] });
     if (req.url.endsWith('/bild.jpg')) return send(200, crypto.randomBytes(900 * 1024), 'image/jpeg');

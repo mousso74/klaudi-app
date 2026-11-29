@@ -6,7 +6,7 @@ import { demoDaten } from './demo.js';
 import { vormerken, allesVormerken, anmelden, abgleichen, nehmen, lokalBehalten } from './sync.js';
 import { SERVER } from './config.js';
 
-const APP_VERSION = '1.3.0';
+const APP_VERSION = '1.4.0';
 const $ = s => document.querySelector(s);
 const inhalt = $('#inhalt');
 
@@ -859,6 +859,7 @@ function einstellungenBlatt() {
     <label class="schalter"><input type="checkbox" id="e-abend" ${e.abendfrage?.an ? 'checked' : ''}><span>Abendfrage: täglich fragen, ob vom Tag noch etwas festzuhalten ist</span></label>
     <label class="feld"><span>Uhrzeit der Abendfrage</span><input id="e-abend-zeit" type="time" value="${esc(e.abendfrage?.uhrzeit || '18:30')}"></label>
     <label class="schalter"><input type="checkbox" id="e-vorlesen" ${e.vorlesenAuto ? 'checked' : ''}><span>Antworten auf Fragen automatisch vorlesen</span></label>
+    ${verbunden() ? `<div class="knoepfe"><button class="knopf" data-a="gmail">${ic('i-mail')}Gmail verbinden</button></div><p class="hinweis">Neue Mails aus deinem Posteingang kommen von selbst in klaudi, Mailbox-Nachrichten als Mail mit Aufnahme werden abgeschrieben.</p>` : ''}
     ${verbunden() ? `<div class="knoepfe"><button class="knopf" data-a="kal-abo">${ic('i-kal')}iPhone-Kalender abonnieren</button></div><p class="hinweis">Mit Abo erinnert der iPhone-Kalender an Termine und stellt die Abendfrage.</p>` : ''}
     <h3>Nicht speichern</h3>
     ${(e.gesperrt || []).length ? (e.gesperrt || []).map((g, i) => `<div class="sperre"><span>${esc(g.name || g.tel || g.email)}${g.name && (g.tel || g.email) ? ' · ' + esc(g.tel || g.email) : ''}</span><button class="knopf klein" data-a="sperre-weg" data-i="${i}">Wieder speichern</button></div>`).join('') : '<p class="hinweis">Von niemandem ausgeschlossen. Über „Nicht speichern“ an einer Nachricht lässt sich ein Absender ausschließen.</p>'}
@@ -1077,6 +1078,24 @@ async function kalenderAbo() {
   } catch (err) { toast(err.message, 5000); }
 }
 
+// Gmail verbinden: fertiges Apps-Script, läuft im eigenen Google-Konto
+async function gmailVerbinden() {
+  if (!verbunden()) return toast('Dafür bitte am Server anmelden.');
+  try {
+    const { skript } = await worker('/api/mailskript');
+    blatt(kopfBlatt('Gmail verbinden') + `<p>So kommen neue Mails von selbst in klaudi. Am besten am Computer, dauert etwa zwei Minuten:</p>
+      <p>1. Unten „Skript kopieren“ tippen.<br>2. <a href="https://script.google.com/home/projects/create" target="_blank" rel="noopener">script.google.com</a> öffnen (mit deinem Gmail-Konto), neues Projekt, alles im Editor ersetzen durch das Skript, speichern.<br>3. Oben die Funktion „einrichten“ wählen und „Ausführen“ tippen. Google fragt nach Zugriff auf Gmail: „Erweitert“ und „Zu klaudi wechseln (unsicher)“ wählen, dann „Zulassen“. Das Skript gehört dir, Google hat es nur nicht geprüft.</p>
+      <p>Danach schaut es alle 5 Minuten nach neuen Mails. Werbung und soziale Netzwerke bleiben draußen.</p>
+      <textarea id="gm-skript" class="entwurf" readonly style="min-height:140px;font-size:.75em">${esc(skript)}</textarea>
+      <div class="knoepfe"><button class="knopf ja" id="gm-kopieren">Skript kopieren</button></div>
+      <p class="hinweis">Der Link im Skript ist geheim. Wer ihn kennt, kann dir Nachrichten in klaudi legen, aber nichts lesen.</p>`);
+    $('#gm-kopieren').onclick = async () => {
+      try { await navigator.clipboard.writeText(skript); toast('Kopiert.'); }
+      catch { const t = $('#gm-skript'); t.select(); document.execCommand('copy'); toast('Kopiert.'); }
+    };
+  } catch (err) { toast(err.message, 5000); }
+}
+
 // ---------- Ereignisse ----------
 document.querySelectorAll('.tab').forEach(b => b.onclick = () => { S.tab = b.dataset.tab; S.ansicht = null; S.suche = ''; render(); inhalt.scrollTop = 0; });
 $('#k-home').onclick = () => { S.tab = 'projekte'; S.ansicht = null; render(); inhalt.scrollTop = 0; };
@@ -1128,6 +1147,7 @@ document.addEventListener('click', async ev => {
       const g = [...(S.einst.gesperrt || [])]; g.splice(+b.dataset.i, 1);
       await einstSpeichern({ ...S.einst, gesperrt: g }); blattZu(); einstellungenBlatt(); toast('Wird wieder gespeichert.'); break;
     }
+    case 'gmail': gmailVerbinden(); break;
     case 'abend-ja': await einstSpeichern({ ...S.einst, abendfrageTag: isoTag(new Date()) }); render(); sprechModus(); break;
     case 'abend-nein': await einstSpeichern({ ...S.einst, abendfrageTag: isoTag(new Date()) }); render(); break;
     case 'kal-abo': kalenderAbo(); break;

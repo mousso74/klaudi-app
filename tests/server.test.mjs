@@ -7,7 +7,7 @@ let W, A;
 const ORIGIN = 'http://localhost:9999';
 before(async () => {
   A = await attrappe();
-  W = await worker({ APP_PASSWORT: PASSWORT, ANTHROPIC_API_KEY: ANTHROPIC_KEY, APP_SECRET, VERIFY_TOKEN, WA_TOKEN: 'wa-token', WA_PHONE_ID: '555', ANTHROPIC_URL: A.url, GRAPH_URL: A.url });
+  W = await worker({ APP_PASSWORT: PASSWORT, ANTHROPIC_API_KEY: ANTHROPIC_KEY, APP_SECRET, VERIFY_TOKEN, WA_TOKEN: 'wa-token', WA_PHONE_ID: '555', ANTHROPIC_URL: A.url, GRAPH_URL: A.url, STT_URL: A.url + '/stt' });
 });
 after(async () => { await W?.stop(); await A?.stop(); });
 
@@ -17,6 +17,7 @@ const anfrage = (pfad, { token, body, method, headers = {} } = {}) => fetch(W.ur
   body: body ? JSON.stringify(body) : undefined
 });
 const json = async (pfad, opt) => { const r = await anfrage(pfad, opt); return { status: r.status, d: await r.json().catch(() => null), r }; };
+const standJetzt = async t => { let st = 0, d; do { d = (await json('/api/sync?seit=' + st, { token: t })).d; st = d.stand; } while (d.mehr); return st; };
 const login = async (geraet = 'Test') => (await json('/api/login', { body: { passwort: PASSWORT, geraet } })).d.token;
 
 test('Startseite und CORS', async () => {
@@ -39,7 +40,7 @@ test('Anmeldung: falsches Passwort, richtiges Passwort, geschützte Pfade', asyn
   x = await json('/api/login', { body: { passwort: PASSWORT, geraet: 'iPhone' } });
   assert.equal(x.status, 200); assert.equal(x.d.token.length, 64); assert.equal(x.d.claude, true); assert.equal(x.d.whatsapp, true);
   x = await json('/api/status', { token: x.d.token });
-  assert.equal(x.status, 200); assert.equal(x.d.version, 4);
+  assert.equal(x.status, 200); assert.equal(x.d.version, 5); assert.equal(x.d.abschreiben, true);
 });
 
 test('Anmeldung: Sperre nach 10 Fehlversuchen je IP', async () => {
@@ -216,4 +217,57 @@ test('Kalender-Abo: geheimer Link, Termine mit Erinnerung, Abendfrage, gelöscht
   // Abendfrage aus: kein Serientermin mehr
   await json('/api/sync', { token: t, body: { aenderungen: [{ s: 'einstellungen', id: 'profil', t: jetzt + 1, obj: { id: 'profil', abendfrage: { an: false, uhrzeit: '18:30' } } }] } });
   assert.ok(!(await (await fetch(W.url + new URL(neu).pathname)).text()).includes('abendfrage@klaudi'));
+});
+
+test('WhatsApp-Sprachnachricht wird abgeschrieben', async () => {
+  const t = await login();
+  const stand = await standJetzt(t);
+  const n = A.stt.length;
+  const body = JSON.stringify({ entry: [{ changes: [{ value: { contacts: [{ wa_id: '491701234567', profile: { name: 'Erika' } }],
+    messages: [{ id: 'wamid.audio1', from: '491701234567', timestamp: String(Math.floor(Date.now() / 1000)), type: 'audio', audio: { id: 'media7', mime_type: 'audio/ogg' } }] } }] }] });
+  assert.equal((await fetch(W.url + '/webhook', { method: 'POST', body, headers: { 'x-hub-signature-256': signatur(body) } })).status, 200);
+  assert.equal(A.stt.length, n + 1);
+  assert.equal(A.stt.at(-1).modell, '@cf/openai/whisper-large-v3-turbo');
+  assert.equal(A.stt.at(-1).language, 'de');
+  assert.ok(A.stt.at(-1).audio.length > 1_000_000, 'Audio als base64');
+  const e = (await json('/api/sync?seit=' + stand, { token: t })).d.aenderungen.find(z => z.id === 'wa_wamid.audio1');
+  assert.equal(e.obj.text, '[Sprachnachricht] Hallo, hier ist Berger, bitte zurückrufen.');
+  assert.equal(e.obj.sprachnachricht, true);
+});
+
+test('Gmail-Eingang: Skript mit geheimem Link, Mails und Mailbox-Aufnahmen landen im Eingang, doppelt nur einmal', async () => {
+  const t = await login();
+  assert.equal((await json('/api/mailskript')).status, 401);
+  const { skript } = (await json('/api/mailskript', { token: t })).d;
+  const ziel = skript.match(/const KLAUDI = '([^']+)'/)[1];
+  assert.match(ziel, /\/eingang\/mail\/[0-9a-f]{48}$/);
+  assert.match(skript, /function einrichten\(\)/); assert.match(skript, /everyMinutes\(5\)/);
+  // Skript ist gültiges JavaScript
+  new Function(skript.replace(/^const /gm, 'var '));
+  const pfad = new URL(ziel).pathname;
+  const stand = await standJetzt(t);
+  const mail = { id: '18c0abc', von: 'Erika Elektro', email: 'Erika@Example.com', cc: 'chef@example.com', betreff: 'Abnahme Elektro', text: 'Hallo, Abnahme Freitag?', zeit: new Date().toISOString(),
+    anhaenge: [{ name: 'foto.jpg', mime: 'image/jpeg', daten: Buffer.from('bild').toString('base64') }, { name: 'rechnung.pdf', mime: 'application/pdf', daten: 'AAAA' }] };
+  const n = A.stt.length;
+  const box = { id: '18c0def', von: 'sipgate', email: 'voicemail@sipgate.de', betreff: 'Neue Sprachnachricht von 0170 7654321', text: 'Sie haben eine neue Nachricht.', zeit: new Date().toISOString(),
+    anhaenge: [{ name: 'voicemail.wav', mime: 'audio/x-wav', daten: Buffer.from('RIFF....WAVE').toString('base64') }] };
+  let r = await fetch(W.url + pfad, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nachrichten: [mail, box] }) });
+  assert.equal(r.status, 200); assert.equal((await r.json()).neu, 2);
+  // doppelt geschickt (Skript läuft überlappend): nichts Neues
+  r = await fetch(W.url + pfad, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nachrichten: [mail] }) });
+  assert.equal((await r.json()).neu, 0);
+  assert.equal(A.stt.length, n + 1, 'nur die Mailbox-Aufnahme wird abgeschrieben');
+  const ae = (await json('/api/sync?seit=' + stand, { token: t })).d.aenderungen;
+  const m = ae.find(z => z.id === 'gm_18c0abc').obj;
+  assert.equal(m.kanal, 'mail'); assert.equal(m.email, 'erika@example.com'); assert.equal(m.roh, true); assert.equal(m.status, 'neu');
+  assert.equal(m.text, 'Betreff: Abnahme Elektro\n\nHallo, Abnahme Freitag?');
+  assert.equal(m.cc, 'chef@example.com');
+  assert.equal(m.fotos.length, 1); assert.match(m.fotos[0], /^data:image\/jpeg;base64,/);
+  const b = ae.find(z => z.id === 'gm_18c0def').obj;
+  assert.equal(b.kanal, 'tel'); assert.equal(b.tel, '+491707654321'); assert.equal(b.von, '+491707654321');
+  assert.equal(b.text, '[Mailbox] Hallo, hier ist Berger, bitte zurückrufen.');
+  // falscher Schlüssel; neuer Link macht alten ungültig
+  assert.equal((await fetch(W.url + '/eingang/mail/' + 'b'.repeat(48), { method: 'POST', body: '{}' })).status, 404);
+  await json('/api/mailskript', { token: t, body: { neu: true } });
+  assert.equal((await fetch(W.url + pfad, { method: 'POST', body: JSON.stringify({ nachrichten: [] }) })).status, 404);
 });

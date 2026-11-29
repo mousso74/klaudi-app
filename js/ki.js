@@ -155,7 +155,7 @@ export async function ordnen(einst, daten, eingang) {
 
 NEUER EINGANG:
 Kanal: ${eingang.kanal}
-Absender: ${absender}${eingang.kontaktId ? ' (kontakt_id ' + eingang.kontaktId + ')' : ''}${eingang.tel ? ' · Nummer ' + eingang.tel : ''}${eingang.email ? ' · E-Mail ' + eingang.email : ''}${eingang.projektId ? '\nVom Chef bereits zugeordnetes Projekt: ' + eingang.projektId : ''}${eingang.regel?.grund?.length ? '\nREGEL-TREFFER: ' + eingang.regel.grund.join(', ') + (eingang.regel.kontaktId ? ' · kontakt_id ' + eingang.regel.kontaktId : '') + (eingang.regel.projektId ? ' · projekt_id ' + eingang.regel.projektId : '') : ''}
+Absender: ${absender}${eingang.kontaktId ? ' (kontakt_id ' + eingang.kontaktId + ')' : ''}${eingang.tel ? ' · Nummer ' + eingang.tel : ''}${eingang.email ? ' · E-Mail ' + eingang.email : ''}${eingang.cc ? '\nCC: ' + eingang.cc : ''}${eingang.sprachnachricht ? '\n(Automatisch abgeschriebene Sprachaufnahme, Namen und Zahlen können verhört sein.)' : ''}${eingang.projektId ? '\nVom Chef bereits zugeordnetes Projekt: ' + eingang.projektId : ''}${eingang.regel?.grund?.length ? '\nREGEL-TREFFER: ' + eingang.regel.grund.join(', ') + (eingang.regel.kontaktId ? ' · kontakt_id ' + eingang.regel.kontaktId : '') + (eingang.regel.projektId ? ' · projekt_id ' + eingang.regel.projektId : '') : ''}
 Zeit: ${new Date(eingang.zeit).toLocaleString('de-DE')}
 ${eingang.fotos?.length ? eingang.fotos.length + ' Foto(s) angehängt.\n' : ''}Inhalt:
 """

@@ -13,3 +13,7 @@ APP_PFAD = "/klaudi-app/"
 binding = "DB"
 database_name = "klaudi"
 database_id = "00000000-0000-0000-0000-000000000000"
+
+# Workers AI (Sprachnachrichten abschreiben)
+[ai]
+binding = "AI"
