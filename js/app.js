@@ -1,11 +1,12 @@
 import { db, einstellungen, einstellungenSpeichern, neueId, exportieren, importieren } from './db.js';
-import { ordnen, ueberarbeiten, schluesselTesten, fehlerText, STANDARD_MODELL, STANDARD_STIL } from './ki.js';
-import { esc, KANAELE, ROLLEN, kuerzel, zeitKurz, isoTag, langDatum, wt, terminStart, sendeLink, bildVerkleinern, ics, dateiTeilenOderLaden, spracheStarten } from './hilfen.js';
+import { ordnen, ueberarbeiten, sprechen, schluesselTesten, fehlerText, STANDARD_MODELL, STANDARD_STIL } from './ki.js';
+import { regelZuordnung, zone, treffer, e164, kollisionen } from './rechnen.js';
+import { esc, KANAELE, ROLLEN, kuerzel, zeitKurz, isoTag, langDatum, wt, terminStart, sendeLink, bildVerkleinern, ics, dateiTeilenOderLaden, spracheStarten, vorlesen, vorlesenStopp } from './hilfen.js';
 import { demoDaten } from './demo.js';
 import { vormerken, allesVormerken, anmelden, abgleichen, nehmen, lokalBehalten } from './sync.js';
 import { SERVER } from './config.js';
 
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.3.0';
 const $ = s => document.querySelector(s);
 const inhalt = $('#inhalt');
 
@@ -13,7 +14,7 @@ const inhalt = $('#inhalt');
 const S = {
   einst: {}, projekte: [], kontakte: [], eingang: [], termine: [], aufgaben: [],
   tab: 'projekte', ansicht: null, // {typ:'projekt'|'kontakt', id}
-  tagAuswahl: isoTag(new Date()), suche: '', laeuft: new Set()
+  tagAuswahl: isoTag(new Date()), suche: '', laeuft: new Set(), archivAuf: false
 };
 
 async function laden() {
@@ -23,8 +24,15 @@ async function laden() {
 }
 const projekt = id => S.projekte.find(p => p.id === id);
 const kontakt = id => S.kontakte.find(k => k.id === id);
-const offen = () => S.eingang.filter(e => e.richtung !== 'aus' && e.status !== 'erledigt').sort((a, b) => b.zeit.localeCompare(a.zeit));
-const daten = () => ({ projekte: S.projekte, kontakte: S.kontakte, termine: S.termine });
+// Zustände eines Eingangs: neu (noch nicht eingeordnet), vorgelegt (Bestätigen nötig), frage (eine Rückfrage),
+// nichtzugeordnet (eigener Ordner), abgelegt (von selbst in der Akte, bis gelesen „Neu“), erledigt
+const OFFEN = ['neu', 'vorgelegt', 'frage'];
+const offen = () => S.eingang.filter(e => e.richtung !== 'aus' && OFFEN.includes(e.status || 'neu')).sort((a, b) => rangEingang(a) - rangEingang(b) || b.zeit.localeCompare(a.zeit));
+const rangEingang = e => (e.vorlage?.dringend ? 0 : 1) * 10 + (e.status === 'frage' ? 0 : e.status === 'vorgelegt' ? 1 : 2);
+const nichtZugeordnet = () => S.eingang.filter(e => e.richtung !== 'aus' && e.status === 'nichtzugeordnet').sort((a, b) => b.zeit.localeCompare(a.zeit));
+const ungelesen = e => e.richtung !== 'aus' && (OFFEN.includes(e.status || 'neu') || (e.status === 'abgelegt' && !e.gelesen));
+const daten = () => ({ projekte: S.projekte, kontakte: S.kontakte, termine: S.termine, eingang: S.eingang, aufgaben: S.aufgaben });
+const gesperrt = e => (S.einst.gesperrt || []).some(g => (g.tel && e.tel && e164(g.tel) === e164(e.tel)) || (g.email && e.email && g.email.toLowerCase() === e.email.toLowerCase()) || (g.name && !e.tel && !e.email && g.name === e.von));
 const verbunden = () => !!(S.einst.server && S.einst.token);
 const kiBereit = () => !!(S.einst.apiKey || (verbunden() && S.einst.claudeServer !== false));
 const waDirekt = () => verbunden() && !!S.einst.whatsapp;
@@ -64,12 +72,13 @@ function avatar(name, kanal, cls = '') {
 let blattSchliessenCb = null;
 function blatt(html, { beiSchliessen } = {}) {
   $('#blatt-inhalt').innerHTML = html;
+  $('#blatt').classList.remove('dunkel');
   $('#blatt').hidden = false;
   blattSchliessenCb = beiSchliessen || null;
   $('#blatt .blatt-huelle').scrollTop = 0;
 }
 function blattZu() {
-  $('#blatt').hidden = true; $('#blatt-inhalt').innerHTML = '';
+  $('#blatt').hidden = true; $('#blatt').classList.remove('dunkel'); $('#blatt-inhalt').innerHTML = '';
   const cb = blattSchliessenCb; blattSchliessenCb = null; cb?.();
 }
 $('#blatt').addEventListener('click', e => { if (e.target.id === 'blatt') blattZu(); });
@@ -83,10 +92,18 @@ function zeichneZahl() {
 
 // ---------- Hauptansichten ----------
 function render() {
+  // Neu zeichnen (z.B. nach einem Abgleich im Hintergrund) darf das Tippen in der Suche nicht unterbrechen
+  const f = document.activeElement?.id === 'suche' ? document.activeElement.selectionStart : null;
+  zeichne();
+  const n = f !== null && $('#suche');
+  if (n && document.activeElement !== n) { n.focus(); n.setSelectionRange(f, f); }
+}
+function zeichne() {
   document.querySelectorAll('.tab').forEach(b => b.classList.toggle('an', b.dataset.tab === S.tab && !S.ansicht));
   zeichneZahl();
   if (S.ansicht?.typ === 'projekt') return renderProjekt(S.ansicht.id);
   if (S.ansicht?.typ === 'kontakt') return renderKontakt(S.ansicht.id);
+  if (S.ansicht?.typ === 'nz') return renderNichtZugeordnet();
   if (S.tab === 'projekte') return renderStart();
   if (S.tab === 'kontakte') return renderKontakte();
   if (S.tab === 'kalender') return renderKalender();
@@ -96,7 +113,7 @@ function eingangZeile(e, { chip = true } = {}) {
   const name = kontakt(e.kontaktId)?.name || e.von || (e.kanal === 'memo' ? 'Deine Sprachnotiz' : 'Unbekannt');
   const k = KANAELE[e.kanal];
   const v = e.vorlage;
-  const chipText = S.laeuft.has(e.id) ? 'denkt …' : v?.chip || (e.status === 'neu' ? 'Neu' : '');
+  const chipText = S.laeuft.has(e.id) ? 'denkt …' : e.status === 'frage' ? 'Frage' : e.status === 'vorgelegt' && (v?.entwuerfe || []).some(x => !x.gesendet) ? 'Bestätigen' : (e.status === 'neu' || (e.status === 'abgelegt' && !e.gelesen)) ? 'Neu' : v?.chip || '';
   return `<button class="zeile" data-a="eingang" data-id="${e.id}">
     ${avatar(name, e.kanal)}
     <span class="txt"><b>${esc(name)}</b><small>${esc(k?.name || '')} · ${zeitKurz(e.zeit)} · ${esc(v?.zusammenfassung || e.text || (e.fotos?.length ? e.fotos.length + ' Foto(s)' : ''))}</small></span>
@@ -104,8 +121,24 @@ function eingangZeile(e, { chip = true } = {}) {
   </button>`;
 }
 
+function warnHinweis(v) {
+  return (v?.warnungen || []).length ? `<div class="hinweis warn">${v.warnungen.map(esc).join('<br>')}</div>` : '';
+}
+function rueckfrageKarte(e) {
+  const v = e.vorlage, opts = (v?.rueckfrage?.optionen || []).filter(o => projekt(o.projekt_id)).slice(0, 3);
+  return `<div class="karte frage">
+    <p class="kk">Frage</p><b class="kt">${esc(v?.rueckfrage?.frage || 'Zu welchem Projekt gehört das?')}</b>
+    <div class="entwurf">${esc((v?.zusammenfassung || e.text || '').slice(0, 240))}</div>
+    <div class="antworten">${opts.map(o => `<button class="knopf gross" data-a="rf-wahl" data-id="${e.id}" data-p="${o.projekt_id}">${esc(o.text || projekt(o.projekt_id).name)}</button>`).join('')}
+      <button class="knopf gross" data-a="eingang" data-id="${e.id}">Anderes Projekt</button>
+      <button class="knopf gross" data-a="rf-keine" data-id="${e.id}">Keins davon</button></div>
+    <button class="knopf klein" data-a="rf-sprechen" data-id="${e.id}">${ic('i-mic')}Antwort sprechen</button>
+  </div>`;
+}
+
 function vorlageKarte(e) {
   const v = e.vorlage; if (!v) return '';
+  if (e.status === 'frage') return rueckfrageKarte(e);
   const p = projekt(e.projektId) || (v.projekt_id && projekt(v.projekt_id));
   const offeneEntwuerfe = (v.entwuerfe || []).filter(x => !x.gesendet);
   let mitte = '';
@@ -120,46 +153,87 @@ function vorlageKarte(e) {
   const kk = offeneEntwuerfe.length > 1 ? `${offeneEntwuerfe.length} Beteiligte betroffen` : offeneEntwuerfe.length ? 'Antwort liegt bereit' : 'Verstanden';
   return `<div class="karte">
     <p class="kk">${esc(kk)}</p><b class="kt">${esc(v.titel || '')}${p ? ` <small style="color:var(--l);font-weight:600">· ${esc(p.name)}</small>` : ''}</b>
-    ${mitte}
-    <div class="knoepfe"><button class="knopf" data-a="eingang" data-id="${e.id}">${offeneEntwuerfe.length > 1 ? 'Einzeln ansehen' : 'Bearbeiten'}</button><button class="knopf ja" data-a="schnell" data-id="${e.id}">Bestätigen</button></div>
+    ${mitte}${warnHinweis(v)}
+    <div class="knoepfe"><button class="knopf" data-a="eingang" data-id="${e.id}">${offeneEntwuerfe.length > 1 ? 'Einzeln ansehen' : 'Bearbeiten'}</button><button class="knopf ja" data-a="schnell" data-id="${e.id}">${offeneEntwuerfe.length ? 'Ja, senden' : 'Ja, ablegen'}</button></div>
   </div>`;
 }
 
+// Startbildschirm nach aisisto: erst was zu tun ist, dann „Nicht zugeordnet“, dann Neues, dann wie WhatsApp, Archiv am Ende
+function projektFelder(p) {
+  const bet = (p.beteiligte || []).map(b => kontakt(b.kontaktId)).filter(Boolean);
+  return [p.name, p.adresse, p.notiz, p.status, ...bet.flatMap(k => [k.name, k.firma, k.tel, k.email, k.gewerk]),
+    ...S.eingang.filter(e => e.projektId === p.id).slice(-30).map(e => e.vorlage?.titel)];
+}
+function abendKarte() {
+  const a = S.einst.abendfrage;
+  if (!a?.an) return '';
+  const jetzt = new Date(), [h, m] = String(a.uhrzeit || '18:30').split(':').map(Number);
+  if (jetzt.getHours() * 60 + jetzt.getMinutes() < h * 60 + (m || 0) || S.einst.abendfrageTag === isoTag(jetzt)) return '';
+  return `<div class="karte"><p class="kk">Abendfrage</p><b class="kt">Noch etwas vom Tag festhalten?</b>
+    <div class="entwurf">Gesprächsinhalte, Notizen oder ein Zettel: einfach sagen oder fotografieren.</div>
+    <div class="knoepfe"><button class="knopf" data-a="abend-nein">Heute nicht</button><button class="knopf ja" data-a="abend-ja">${ic('i-mic')}Sprechen</button></div></div>`;
+}
 function renderStart() {
-  const o = offen();
-  const q = S.suche.trim().toLowerCase();
-  const projekte = S.projekte
-    .filter(p => !q || (p.name + ' ' + (p.adresse || '')).toLowerCase().includes(q))
-    .map(p => {
-      const eintr = S.eingang.filter(e => e.projektId === p.id).sort((a, b) => b.zeit.localeCompare(a.zeit));
-      return { p, eintr, letzt: eintr[0], neu: eintr.filter(e => e.status !== 'erledigt' && e.richtung !== 'aus').length };
-    })
-    .sort((a, b) => (a.p.status === 'abgeschlossen') - (b.p.status === 'abgeschlossen') || (b.letzt?.zeit || b.p.erstellt || '').localeCompare(a.letzt?.zeit || a.p.erstellt || ''));
-  let h = '';
-  if (o.length) {
-    h += `<p class="label">Bitte kurz prüfen</p>`;
-    for (const e of o) { h += eingangZeile(e); if (e.vorlage) h += vorlageKarte(e); }
-  } else {
-    h += `<div class="leer"><b>Alles erledigt.</b><br>Neues kommt über das Mikrofon unten, über ••• → Neuer Eingang${waDirekt() ? ' oder direkt über WhatsApp' : ''}.</div>`;
+  const o = offen(), nz = nichtZugeordnet();
+  const q = S.suche.trim();
+  const alle = S.projekte.filter(p => !q || treffer(q, projektFelder(p))).map(p => {
+    const eintr = S.eingang.filter(e => e.projektId === p.id).sort((a, b) => b.zeit.localeCompare(a.zeit));
+    return { p, eintr, letzt: eintr[0], neu: eintr.filter(ungelesen).length };
+  });
+  const aktiv = alle.filter(x => x.p.status !== 'abgeschlossen')
+    .sort((a, b) => (b.neu > 0) - (a.neu > 0) || (b.letzt?.zeit || b.p.erstellt || '').localeCompare(a.letzt?.zeit || a.p.erstellt || ''));
+  const archiv = alle.filter(x => x.p.status === 'abgeschlossen');
+  let h = abendKarte();
+  if (!q) {
+    if (o.length) {
+      h += `<p class="label">Bitte kurz prüfen</p>`;
+      for (const e of o) { h += eingangZeile(e); if (e.vorlage) h += vorlageKarte(e); }
+    }
+    if (nz.length) h += `<button class="plist nz" data-a="nz-liste"><span class="ordner">${ic('i-ordner')}</span><span class="txt"><b>Nicht zugeordnet</b><small>Zuordnen, neues Projekt oder nicht speichern</small></span><span class="anz neu">${nz.length}</span></button>`;
+    if (!o.length && !nz.length && !h) h += `<div class="leer"><b>Alles erledigt.</b><br>Frag klaudi über den Sprech-Knopf unten oder halte etwas fest${waDirekt() ? '. WhatsApp kommt von selbst rein' : ''}.</div>`;
   }
-  h += `<p class="label">Alle Projekte <button data-a="neues-projekt">+ Neu</button></p>`;
-  if (S.projekte.length > 5) h += `<label class="suche">${ic('i-such')}<input id="suche" placeholder="Projekt suchen" value="${esc(S.suche)}"></label>`;
-  if (!projekte.length) h += `<div class="leer">Noch keine Projekte. Lege eins an oder füge dein Startpaket unter ••• → Einstellungen ein.</div>`;
-  for (const { p, eintr, letzt, neu } of projekte) {
-    h += `<button class="plist ${p.status === 'abgeschlossen' ? 'ohne' : ''}" data-a="projekt" data-id="${p.id}">
+  h += `<label class="suche">${ic('i-such')}<input id="suche" placeholder="Name, Straße, Nummer, Firma oder Thema" value="${esc(S.suche)}"></label>`;
+  h += `<p class="label">${q ? aktiv.length + archiv.length + ' Treffer' : 'Projekte'} <button data-a="neues-projekt">+ Neu</button></p>`;
+  if (!alle.length) h += q ? `<div class="leer">Nichts gefunden. Frag klaudi per Sprache, dort zählen auch Nachrichten.</div>` : `<div class="leer">Noch keine Projekte. Lege eins an oder füge dein Startpaket unter ••• → Einstellungen ein.</div>`;
+  const zeile = ({ p, eintr, letzt, neu }) => `<button class="plist ${p.status === 'abgeschlossen' ? 'ohne' : ''}" data-a="projekt" data-id="${p.id}">
       <span class="ordner">${ic('i-ordner')}</span>
-      <span class="txt"><b>${esc(p.name)}</b><small>${letzt ? esc(KANAELE[letzt.kanal]?.name || '') + ' · ' + zeitKurz(letzt.zeit) : esc(p.status || 'läuft')}</small></span>
-      <span class="anz ${neu ? 'neu' : ''}">${neu || eintr.length}</span></button>`;
+      <span class="txt"><b>${esc(p.name)}</b><small>${letzt ? esc(KANAELE[letzt.kanal]?.name || '') + ' · ' + zeitKurz(letzt.zeit) + ' · ' + esc((letzt.vorlage?.titel || '').slice(0, 40)) : esc(p.adresse || p.status || 'läuft')}</small></span>
+      ${neu ? `<span class="chip">Neu</span>` : `<span class="anz">${eintr.length}</span>`}</button>`;
+  h += aktiv.map(zeile).join('');
+  if (archiv.length) {
+    const auf = S.archivAuf || q;
+    h += `<button class="plist ohne" data-a="archiv"><span class="ordner">${ic('i-ordner')}</span><span class="txt"><b>Archiv</b><small>${archiv.length} abgeschlossen</small></span><span class="anz">${auf ? '−' : '+'}</span></button>`;
+    if (auf) h += archiv.map(zeile).join('');
+  }
+  if (q) {
+    const ks = S.kontakte.filter(k => treffer(q, [k.name, k.firma, k.tel, k.email, k.gewerk, k.rolle, k.notiz])).slice(0, 8);
+    if (ks.length) h += `<p class="label">Kontakte</p>` + ks.map(k => `<button class="zeile" data-a="kontakt" data-id="${k.id}">${avatar(k.name)}<span class="txt"><b>${esc(k.name)}</b><small>${esc([k.rolle, k.gewerk, k.firma].filter(Boolean).join(' · '))}</small></span></button>`).join('');
   }
   inhalt.innerHTML = h;
   const s = $('#suche');
-  if (s) s.oninput = () => { S.suche = s.value; const pos = s.selectionStart; renderStart(); const n = $('#suche'); n.focus(); n.setSelectionRange(pos, pos); };
+  s.oninput = () => { S.suche = s.value; const pos = s.selectionStart; renderStart(); const n = $('#suche'); n.focus(); n.setSelectionRange(pos, pos); };
+}
+
+function renderNichtZugeordnet() {
+  const nz = nichtZugeordnet();
+  let h = `<button class="zurueck" data-a="zurueck">${ic('i-zurueck')}Projekte</button>
+    <div class="projektkopf"><span class="ordner gross">${ic('i-ordner')}</span><span class="txt"><b>Nicht zugeordnet</b><small>klaudi hat keinen Bezug zu einem Projekt gefunden</small></span></div>`;
+  if (!nz.length) h += `<div class="leer">Nichts offen.</div>`;
+  for (const e of nz) {
+    h += eingangZeile(e, { chip: false });
+    h += `<div class="karte"><div class="entwurf">${esc((e.vorlage?.zusammenfassung || e.text || '').slice(0, 300))}</div>
+      <div class="antworten"><button class="knopf gross" data-a="eingang" data-id="${e.id}">Zu einem Projekt</button>
+      ${e.vorlage?.neues_projekt?.name ? `<button class="knopf gross" data-a="nz-neu" data-id="${e.id}">Neues Projekt „${esc(e.vorlage.neues_projekt.name)}“</button>` : `<button class="knopf gross" data-a="nz-neu" data-id="${e.id}">Neues Projekt</button>`}
+      <button class="knopf gross" data-a="nz-weg" data-id="${e.id}">Nicht speichern</button></div></div>`;
+  }
+  inhalt.innerHTML = h;
 }
 
 function renderProjekt(id) {
   const p = projekt(id); if (!p) { S.ansicht = null; return render(); }
   const eintr = S.eingang.filter(e => e.projektId === id).sort((a, b) => b.zeit.localeCompare(a.zeit));
-  const neu = eintr.filter(e => e.status !== 'erledigt' && e.richtung !== 'aus');
+  const neu = eintr.filter(ungelesen);
+  setTimeout(() => gelesenMarkieren(neu.filter(e => e.status === 'abgelegt')), 1500);
   const heute = isoTag(new Date());
   const termine = S.termine.filter(t => t.projektId === id && t.datum >= heute).sort((a, b) => (a.datum + a.uhrzeit).localeCompare(b.datum + b.uhrzeit));
   const aufg = S.aufgaben.filter(a => a.projektId === id).sort((a, b) => a.erledigt - b.erledigt);
@@ -168,7 +242,7 @@ function renderProjekt(id) {
     <div class="projektkopf"><span class="ordner gross">${ic('i-ordner')}</span><span class="txt"><b>${esc(p.name)}</b><small>${esc([p.status || 'läuft', p.adresse, p.notiz].filter(Boolean).join(' · '))}</small></span>
     <button class="knopf klein" data-a="projekt-bearbeiten" data-id="${id}">Bearbeiten</button></div>`;
   if (p.regeln) h += `<div class="hinweis">${esc(p.regeln)}</div>`;
-  if (neu.length) { h += `<p class="label">Neu</p>`; for (const e of neu) { h += eingangZeile(e); if (e.vorlage) h += vorlageKarte(e); } }
+  if (neu.length) { h += `<p class="label">Neu</p>`; for (const e of neu) { h += eingangZeile(e); if (e.vorlage && e.status !== 'abgelegt') h += vorlageKarte(e); } }
   if (fotos.length) h += `<p class="label">Fotos</p><div class="fotos">${fotos.map(f => `<img src="${f}" alt="">`).join('')}</div>`;
   h += `<p class="label">Beteiligte <button data-a="beteiligt-neu" data-id="${id}">+ Hinzufügen</button></p>`;
   if (!(p.beteiligte || []).length) h += `<div class="leer">Noch keine Beteiligten.</div>`;
@@ -247,7 +321,7 @@ function renderKalender() {
     ${tage.map(d => { const iso = isoTag(d); return `<button class="t ${iso === S.tagAuswahl ? 'an' : ''} ${iso === heute ? 'heute' : ''} ${S.termine.some(t => t.datum === iso) ? 'hat' : ''}" data-a="tag" data-d="${iso}"><small>${wt(d)}</small>${d.getDate()}</button>`; }).join('')}
     <button class="nav" data-a="woche" data-d="7" aria-label="Nächste Woche" style="transform:scaleX(-1)">${ic('i-zurueck')}</button></div>`;
   h += amTag.length ? amTag.map(terminZeile).join('') : `<div class="leer">Keine Termine an diesem Tag.</div>`;
-  h += `<div class="knoepfe"><button class="knopf" data-a="termin-neu">${ic('i-plus')}Termin</button>${amTag.length ? `<button class="knopf" data-a="tag-ics">${ic('i-kal')}In iPhone-Kalender</button>` : ''}</div>`;
+  h += `<div class="knoepfe"><button class="knopf" data-a="termin-neu">${ic('i-plus')}Termin</button>${verbunden() ? `<button class="knopf" data-a="kal-abo">${ic('i-kal')}${S.einst.kalenderAbo ? 'Kalender-Abo' : 'iPhone-Kalender abonnieren'}</button>` : amTag.length ? `<button class="knopf" data-a="tag-ics">${ic('i-kal')}In iPhone-Kalender</button>` : ''}</div>`;
   const offeneA = S.aufgaben.filter(a => !a.erledigt).sort((a, b) => (a.faellig || '9').localeCompare(b.faellig || '9'));
   if (offeneA.length) {
     h += `<p class="label">Offene Aufgaben</p>` + offeneA.slice(0, 12).map(a => `<button class="projekt" data-a="aufgabe-toggle" data-id="${a.id}"><span class="punkt an"></span><span><b>${esc(a.text)}</b><small>${esc([projekt(a.projektId)?.name, a.faellig ? 'bis ' + a.faellig.split('-').reverse().join('.') : ''].filter(Boolean).join(' · '))}</small></span></button>`).join('');
@@ -269,8 +343,10 @@ function zeigeEingang(id) {
   const name = kontakt(e.kontaktId)?.name || e.von || (e.kanal === 'memo' ? 'Deine Sprachnotiz' : 'Unbekannt');
   let h = kopfBlatt(v?.titel || KANAELE[e.kanal]?.name || 'Eingang');
   h += `<div class="zeile">${avatar(name, e.kanal)}<span class="txt"><b>${esc(e.richtung === 'aus' ? 'Du an ' + name : name)}</b><small>${esc(KANAELE[e.kanal]?.name)} · ${new Date(e.zeit).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' })}</small></span></div>`;
-  if (e.text) h += `<div class="entwurf">${esc(e.text)}</div>`;
+  if (e.status === 'erledigt' && e.richtung !== 'aus') h += `<p class="erledigt">${ic('i-haken')}Schon erledigt${e.erledigt ? ' ' + zeitKurz(e.erledigt) : ''}</p>`;
+  if (e.text) h += `<div class="entwurf">${esc(e.text)}</div><div class="knoepfe"><button class="knopf klein" data-a="vorlesen" data-id="${e.id}">Vorlesen</button></div>`;
   if (e.fotos?.length) h += `<div class="fotos" style="margin-top:8px">${e.fotos.map(f => `<img src="${f}" alt="">`).join('')}</div>`;
+  if (e.status === 'abgelegt' && !e.gelesen) setTimeout(() => gelesenMarkieren([e]), 800);
 
   if (e.richtung === 'aus') { blatt(h); return; }
 
@@ -283,7 +359,8 @@ function zeigeEingang(id) {
   } else {
     h += `<h3>Was klaudi verstanden hat</h3><div class="karte"><b>${esc(v.zusammenfassung)}</b>`;
     for (const x of v.vermerke || []) h += `<div class="kz"><span>${esc(x.art)}</span><b>${esc(x.text)}</b></div>`;
-    h += `</div>`;
+    h += `</div>${warnHinweis(v)}`;
+    if (e.status === 'frage') h += rueckfrageKarte(e);
   }
 
   h += `<h3>Zuordnung</h3>
@@ -328,8 +405,9 @@ function zeigeEingang(id) {
 }
 
 // Zuordnung (inkl. neu vorgeschlagenem Projekt/Kontakt) aus dem Blatt oder der Vorlage übernehmen
-async function zuordnungAnwenden(e, { ausBlatt = true } = {}) {
+async function zuordnungAnwenden(e, { ausBlatt = true, bestaetigt = true } = {}) {
   const v = e.vorlage || {};
+  ausBlatt = ausBlatt && !$('#blatt').hidden && $('#blatt').dataset.eingang === e.id;
   let pid = ausBlatt && $('#z-projekt') ? $('#z-projekt').value : (e.projektId || v.projekt_id || (v.neues_projekt?.name ? '__neu' : ''));
   let kid = ausBlatt && $('#z-kontakt') ? $('#z-kontakt').value : (e.kontaktId || v.kontakt_id || (v.neuer_kontakt?.name ? '__neu' : ''));
   if (pid && !projekt(pid) && pid !== '__neu') pid = '';
@@ -345,6 +423,7 @@ async function zuordnungAnwenden(e, { ausBlatt = true } = {}) {
     pid = p.id;
   }
   e.projektId = pid; e.kontaktId = kid;
+  if (bestaetigt && pid) e.zuordnungBestaetigt = true; // gilt ab der nächsten Nachricht (aisisto: Entscheidungen merken)
   // Absender automatisch als Beteiligten ins Projekt
   const p = projekt(pid);
   if (p && kid && !(p.beteiligte || []).some(b => b.kontaktId === kid)) {
@@ -363,8 +442,8 @@ async function terminUebernehmen(e, i) {
   await speichern('eingang', e);
 }
 
-async function allesUebernehmen(e) {
-  await zuordnungAnwenden(e);
+async function allesUebernehmen(e, opt = {}) {
+  await zuordnungAnwenden(e, opt);
   const v = e.vorlage;
   if (v) {
     for (let i = 0; i < (v.termine || []).length; i++) await terminUebernehmen(e, i);
@@ -380,7 +459,20 @@ async function allesUebernehmen(e) {
     }
   }
   e.status = 'erledigt';
+  e.erledigt = new Date().toISOString();
   await speichern('eingang', e);
+}
+
+// aisisto: Ist klaudi sicher, legt es ohne Nachfrage in der Akte ab. Bis zum Lesen steht es als „Neu“ da.
+async function ablegen(e, { gelesen = false, bestaetigt = false } = {}) {
+  await allesUebernehmen(e, { ausBlatt: false, bestaetigt });
+  e.status = 'abgelegt'; e.gelesen = gelesen;
+  await speichern('eingang', e);
+}
+async function gelesenMarkieren(liste) {
+  let neu = 0;
+  for (const e of liste) if (!e.gelesen) { e.gelesen = true; await speichern('eingang', e); neu++; }
+  if (neu && S.ansicht?.typ !== 'projekt') render(); else if (neu) zeichneZahl();
 }
 
 async function entwurfSenden(e, i) {
@@ -394,7 +486,7 @@ async function entwurfSenden(e, i) {
     const link = sendeLink(x.kanal, k, x.text, x.betreff);
     if (x.kanal === 'wa') window.open(link, '_blank'); else location.href = link;
   }
-  await zuordnungAnwenden(e);
+  await zuordnungAnwenden(e, { ausBlatt: true });
   if (!k?.id && i === 0 && kontakt(e.kontaktId)) k = kontakt(e.kontaktId); // eben angelegt
   // Stufe 2: direkt über die WhatsApp Business API senden
   if (direkt) {
@@ -420,19 +512,42 @@ async function schnellBestaetigen(id) {
   const offeneE = e.vorlage.entwuerfe.map((x, i) => [x, i]).filter(([x]) => !x.gesendet);
   if (offeneE.length > 1) return zeigeEingang(id);
   if (offeneE.length === 1) await entwurfSenden(e, offeneE[0][1]);
-  else { await zuordnungAnwenden(e, { ausBlatt: false }); await allesUebernehmen(e); toast('Im Projekt abgelegt.'); }
+  else { await allesUebernehmen(e, { ausBlatt: false }); toast(projekt(e.projektId) ? 'Abgelegt in ' + projekt(e.projektId).name + '.' : 'Abgelegt.'); }
   render();
 }
 
 async function einordnen(e) {
   if (!kiBereit()) return;
+  if (gesperrt(e)) { await entfernen('eingang', e.id); render(); return; }
+  // Hybrid nach aisisto: erst feste Regeln (Nummer, Adresse, frühere Entscheidung), dann Claude
+  e.regel = regelZuordnung(e, daten());
+  if (!e.kontaktId && e.regel.kontaktId) { e.kontaktId = e.regel.kontaktId; e.von = kontakt(e.kontaktId)?.name || e.von; }
   S.laeuft.add(e.id); render();
   try {
-    e.vorlage = await ordnen(S.einst, daten(), e);
+    const v = e.vorlage = await ordnen(S.einst, daten(), e);
     e.fehler = '';
-    e.status = 'vorgelegt';
-    if (!e.projektId && e.vorlage.projekt_id && projekt(e.vorlage.projekt_id)) e.projektId = e.vorlage.projekt_id;
-    if (!e.kontaktId && e.vorlage.kontakt_id && kontakt(e.vorlage.kontakt_id)) e.kontaktId = e.vorlage.kontakt_id;
+    if (!e.kontaktId && v.kontakt_id && kontakt(v.kontakt_id)) e.kontaktId = v.kontakt_id;
+    const pid = e.projektId || e.regel.projektId || (projekt(v.projekt_id) ? v.projekt_id : '');
+    let sicher = Number(v.sicherheit) || 0;
+    if (e.projektId || e.regel.projektId) sicher = Math.max(sicher, 0.9);
+    const z = pid ? zone(sicher) : 'unklar';
+    const eigen = ['memo', 'notiz', 'foto'].includes(e.kanal);
+    const zuTun = (v.entwuerfe || []).length || (v.termine || []).length || (v.aufgaben || []).length;
+    const optionen = (v.rueckfrage?.optionen || []).filter(o => projekt(o.projekt_id));
+    if (z === 'sicher' && (e.kontaktId || eigen)) {
+      e.projektId = pid;
+      if (zuTun) e.status = 'vorgelegt';
+      else { S.laeuft.delete(e.id); await ablegen(e, { gelesen: eigen }); render(); if (eigen) toast('Festgehalten in ' + (projekt(pid)?.name || 'der Akte') + '.'); return; }
+    } else if (z !== 'sicher' && optionen.length && (e.kontaktId || eigen)) {
+      e.status = 'frage';
+    } else if (z === 'sicher' || v.neues_projekt?.name || eigen || (e.kontaktId && pid)) {
+      if (pid) e.projektId = pid;
+      e.status = 'vorgelegt';
+    } else if (!e.kontaktId && v.neuer_kontakt?.name && v.antwort_noetig) {
+      e.status = 'vorgelegt'; // neuer Kontakt mit Anliegen: klaudi legt vor, was es verstanden hat
+    } else {
+      e.status = 'nichtzugeordnet';
+    }
   } catch (err) {
     e.fehler = fehlerText(err);
     toast(e.fehler, 5000);
@@ -441,6 +556,100 @@ async function einordnen(e) {
   await speichern('eingang', e);
   render();
   if ($('#blatt').dataset.eingang === e.id && !$('#blatt').hidden) zeigeEingang(e.id);
+}
+
+// Rückfrage beantworten: Projekt gewählt
+async function rueckfrageAntwort(e, pid) {
+  e.projektId = pid;
+  await zuordnungAnwenden(e, { ausBlatt: false, bestaetigt: true });
+  const v = e.vorlage || {};
+  if ((v.entwuerfe || []).length || (v.termine || []).length || (v.aufgaben || []).length) { e.status = 'vorgelegt'; await speichern('eingang', e); }
+  else await ablegen(e, { gelesen: true, bestaetigt: true });
+  toast('Abgelegt in ' + (projekt(pid)?.name || '') + '. Das merkt sich klaudi.');
+  render();
+}
+
+// ---------- Sprech-Knopf: fragen, festhalten, schreiben oder eintragen lassen ----------
+function sprechModus({ start = '' } = {}) {
+  vorlesenStopp();
+  blatt(`<div class="zuhoeren">
+    <p class="zh-kopf">${ic('i-mic')}Ich höre zu</p>
+    <p class="zh-hinweis">Frag etwas („Was hat Berger zur Tür gesagt?“), halte etwas fest oder sag, wem klaudi schreiben oder was es eintragen soll.</p>
+    <textarea id="zh-text" placeholder="Sprechen oder tippen">${esc(start)}</textarea>
+    <p id="zh-info" class="zh-hinweis" hidden></p>
+    <div class="knoepfe"><button class="knopf" data-a="zu">Abbrechen</button><button class="knopf ja" id="zh-fertig">Fertig</button></div></div>`,
+    { beiSchliessen: () => { erkennung?.stop(); erkennung = null; } });
+  $('#blatt').classList.add('dunkel');
+  const feld = $('#zh-text');
+  erkennung = spracheStarten({ beiText: t => feld.value = t, beiEnde: () => { erkennung = null; }, beiFehler: () => { erkennung = null; const i = $('#zh-info'); if (i) { i.hidden = false; i.textContent = 'Nutze das Mikrofon der iPhone-Tastatur.'; } feld.focus(); } });
+  if (!erkennung) { const i = $('#zh-info'); i.hidden = false; i.textContent = 'Tipp ins Feld und nutze das Mikrofon der iPhone-Tastatur.'; feld.focus(); }
+  $('#zh-fertig').onclick = async () => {
+    erkennung?.stop(); erkennung = null;
+    const gesagt = feld.value.trim(); if (!gesagt) return blattZu();
+    if (!kiBereit()) {
+      blattZu();
+      const e = { id: neueId('e'), richtung: 'ein', kanal: 'memo', von: '', kontaktId: '', projektId: '', text: gesagt, fotos: [], zeit: new Date().toISOString(), status: 'neu' };
+      await speichern('eingang', e); render(); return toast('Gespeichert. Für Antworten bitte am Server anmelden.');
+    }
+    $('#zh-fertig').disabled = true; $('#zh-fertig').innerHTML = '<span class="denkt" style="padding:0"><i></i></span>';
+    try { sprechErgebnis(gesagt, await sprechen(S.einst, daten(), gesagt)); }
+    catch (err) { toast(fehlerText(err), 5000); $('#zh-fertig').disabled = false; $('#zh-fertig').textContent = 'Fertig'; }
+  };
+}
+
+function sprechErgebnis(gesagt, r) {
+  const oben = `<p class="gesagt">„${esc(gesagt)}“</p>`;
+  if (r.art === 'ablage') {
+    blattZu();
+    const e = { id: neueId('e'), richtung: 'ein', kanal: 'memo', von: '', kontaktId: '', projektId: projekt(r.projekt_id) ? r.projekt_id : '', text: gesagt, fotos: [], zeit: new Date().toISOString(), status: 'neu' };
+    speichern('eingang', e).then(() => { render(); einordnen(e); });
+    return toast('Festgehalten. klaudi ordnet zu.');
+  }
+  $('#blatt').classList.remove('dunkel');
+  if (r.art === 'frage') {
+    const q = (r.quellen || []).filter(x => S.eingang.some(e => e.id === x.eingang_id));
+    blatt(kopfBlatt('Antwort') + oben + `<div class="antwort">${esc(r.antwort)}</div>
+      <div class="knoepfe"><button class="knopf" id="r-vorlesen">Vorlesen</button><button class="knopf ja" id="r-weiter">${ic('i-mic')}Weiter fragen</button></div>
+      ${q.length ? `<h3>Quelle</h3>` + q.map(x => { const e = S.eingang.find(y => y.id === x.eingang_id); return `<button class="zeile" data-a="eingang" data-id="${e.id}">${avatar(kontakt(e.kontaktId)?.name || e.von || 'Notiz', e.kanal)}<span class="txt"><b>${esc(x.beschreibung)}</b><small>${esc([projekt(e.projektId)?.name, zeitKurz(e.zeit)].filter(Boolean).join(' · '))}</small></span></button>`; }).join('') : `<p class="hinweis">Ohne Quelle: Das steht so nicht in deinen Nachrichten.</p>`}`,
+      { beiSchliessen: vorlesenStopp });
+    $('#r-vorlesen').onclick = () => { if (!vorlesen(r.antwort)) toast('Vorlesen geht auf diesem Gerät nicht.'); };
+    $('#r-weiter').onclick = () => sprechModus();
+    if (S.einst.vorlesenAuto) vorlesen(r.antwort);
+    return;
+  }
+  if (r.art === 'nachricht') {
+    const n = r.nachricht, k = kontakt(n.kontakt_id);
+    const kanal = n.kanal || (k?.tel ? 'wa' : 'mail');
+    blatt(kopfBlatt('Nachricht senden') + oben + `
+      <div class="karte"><p class="kk">${kanal === 'wa' ? 'WhatsApp' : 'E-Mail'}${k ? '' : ' · Empfänger nicht in Kontakten'}</p><b class="kt">${esc(k?.name || n.empfaenger)}</b>
+      ${kanal === 'mail' ? `<label class="feld"><span>Betreff</span><input id="n-betreff" value="${esc(n.betreff)}"></label>` : ''}
+      <textarea id="n-text" class="entwurf">${esc(n.text)}</textarea>${warnHinweis(r)}</div>
+      <div class="knoepfe"><button class="knopf" data-a="zu">Nicht senden</button><button class="knopf ja dunkel" id="n-ok">Ja, senden</button></div>`);
+    $('#n-ok').onclick = () => {
+      const x = { kontakt_id: k?.id || '', empfaenger: k?.name || n.empfaenger, kanal, betreff: $('#n-betreff')?.value || '', text: $('#n-text').value };
+      const e = { id: neueId('e'), richtung: 'ein', kanal: 'memo', von: '', kontaktId: k?.id || '', projektId: projekt(r.projekt_id) ? r.projekt_id : '', text: gesagt, fotos: [], zeit: new Date().toISOString(), status: 'vorgelegt', zuordnungBestaetigt: !!r.projekt_id,
+        vorlage: { titel: 'Nachricht an ' + x.empfaenger, zusammenfassung: gesagt, entwuerfe: [x], termine: [], aufgaben: [], vermerke: [] } };
+      S.eingang.push(e);
+      entwurfSenden(e, 0).then(() => { blattZu(); render(); });
+    };
+    return;
+  }
+  if (r.art === 'termin') {
+    const t = r.termin;
+    blatt(kopfBlatt('Termin eintragen') + oben + `<div class="karte"><b class="kt">${esc(t.titel)}</b>
+      <div class="kz"><span>Wann</span><b>${t.datum ? langDatum(new Date(t.datum + 'T12:00:00')) : '–'} ${t.uhrzeit || 'ganztägig'}${t.uhrzeit ? ' · ' + (t.dauer_min || 60) + ' Min.' : ''}</b></div>
+      ${projekt(r.projekt_id) ? `<div class="kz"><span>Projekt</span><b>${esc(projekt(r.projekt_id).name)}</b></div>` : ''}
+      ${t.notiz ? `<div class="kz"><span>Notiz</span><b>${esc(t.notiz)}</b></div>` : ''}
+      ${t.erinnerung_min ? `<div class="kz"><span>Erinnerung</span><b>${t.erinnerung_min >= 1440 ? Math.round(t.erinnerung_min / 1440) + ' Tag(e)' : t.erinnerung_min + ' Min.'} vorher</b></div>` : ''}${warnHinweis(r)}</div>
+      <div class="knoepfe"><button class="knopf" data-a="zu">Nicht eintragen</button><button class="knopf ja dunkel" id="t-ok" ${t.datum ? '' : 'disabled'}>Ja, eintragen</button></div>`);
+    $('#t-ok').onclick = async () => {
+      const neu = await speichern('termine', { id: neueId('t'), projektId: projekt(r.projekt_id) ? r.projekt_id : '', kontaktId: kontakt(t.kontakt_id) ? t.kontakt_id : '', titel: t.titel, datum: t.datum, uhrzeit: t.uhrzeit, dauerMin: t.dauer_min || 60, notiz: t.notiz, erinnerungMin: t.erinnerung_min || 0, quelle: 'sprache' });
+      blattZu(); render();
+      toast(verbunden() && S.einst.kalenderAbo ? 'Eingetragen. Erscheint gleich in deinem iPhone-Kalender.' : 'Eingetragen.');
+      if (!(verbunden() && S.einst.kalenderAbo)) kalenderExport([neu]);
+    };
+    return;
+  }
 }
 
 // ---------- Erfassen (Mikrofon, Einfügen, Foto) ----------
@@ -582,14 +791,17 @@ function terminFormular(t = {}) {
     <div class="reihe"><label class="feld"><span>Datum</span><input id="t-datum" type="date" value="${t.datum || S.tagAuswahl}"></label>
     <label class="feld"><span>Uhrzeit</span><input id="t-uhr" type="time" value="${t.uhrzeit || ''}"></label></div>
     <label class="feld"><span>Dauer (Minuten)</span><input id="t-dauer" type="number" inputmode="numeric" value="${t.dauerMin || 60}"></label>
+    <label class="feld"><span>Erinnerung</span><select id="t-erinn">${[[0, 'keine'], [15, '15 Min. vorher'], [60, '1 Std. vorher'], [120, '2 Std. vorher'], [1440, '1 Tag vorher']].map(([v, n]) => `<option value="${v}" ${(t.erinnerungMin || 0) === v ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
     <label class="feld"><span>Projekt</span><select id="t-projekt">${optionenProjekte(t.projektId)}</select></label>
     <label class="feld"><span>Mit</span><select id="t-kontakt">${optionenKontakte(t.kontaktId)}</select></label>
     <label class="feld"><span>Notiz</span><textarea id="t-notiz" style="min-height:70px">${esc(t.notiz || '')}</textarea></label>
     <div class="knoepfe"><button class="knopf" id="t-ics">${ic('i-kal')}iPhone-Kalender</button><button class="knopf ja" id="t-ok">Speichern</button></div>
     ${t.id ? `<div class="knoepfe"><button class="knopf klein" id="t-weg" style="color:var(--o-tief)">Termin löschen</button></div>` : ''}`);
-  const lies = () => ({ ...t, id: t.id || neueId('t'), titel: $('#t-titel').value.trim(), datum: $('#t-datum').value, uhrzeit: $('#t-uhr').value, dauerMin: +$('#t-dauer').value || 60, projektId: $('#t-projekt').value, kontaktId: $('#t-kontakt').value, notiz: $('#t-notiz').value.trim() });
+  const lies = () => ({ ...t, id: t.id || neueId('t'), titel: $('#t-titel').value.trim(), datum: $('#t-datum').value, uhrzeit: $('#t-uhr').value, dauerMin: +$('#t-dauer').value || 60, erinnerungMin: +$('#t-erinn').value || 0, projektId: $('#t-projekt').value, kontaktId: $('#t-kontakt').value, notiz: $('#t-notiz').value.trim() });
   $('#t-ok').onclick = async () => {
     const n = lies(); if (!n.titel || !n.datum) return toast('Bitte Titel und Datum angeben.');
+    const k = kollisionen({ ...n, ersetzt_termin_id: n.id }, S.termine);
+    if (k.length && !confirm(`Überschneidet sich mit „${k[0].titel}“ (${k[0].uhrzeit}). Trotzdem speichern?`)) return;
     await speichern('termine', n); S.tagAuswahl = n.datum; blattZu(); render();
   };
   $('#t-ics').onclick = () => { const n = lies(); if (!n.titel || !n.datum) return toast('Bitte Titel und Datum angeben.'); kalenderExport([n]); };
@@ -641,8 +853,15 @@ function einstellungenBlatt() {
     <label class="feld"><span>Name</span><input id="e-name" value="${esc(e.name || '')}"></label>
     <label class="feld"><span>Firma</span><input id="e-firma" value="${esc(e.firma || '')}"></label>
     <label class="feld"><span>Ich bin</span><select id="e-rolle"><option value="planer" ${e.rolle !== 'handwerk' ? 'selected' : ''}>Bauträger / Planer / Bauleiter</option><option value="handwerk" ${e.rolle === 'handwerk' ? 'selected' : ''}>Handwerker</option></select></label>
-    <label class="feld"><span>Gruß / Signatur</span><input id="e-sig" value="${esc(e.signatur || '')}" placeholder="z.B. Viele Grüße Armin Moussavi"></label>
+    <label class="feld"><span>Gruß / Signatur</span><input id="e-sig" value="${esc(e.signatur || '')}" placeholder="z.B. Viele Grüße Max Muster"></label>
     <label class="feld"><span>Schreibstil für Entwürfe</span><textarea id="e-stil" style="min-height:160px">${esc(e.stil || STANDARD_STIL)}</textarea></label>
+    <h3>Abläufe</h3>
+    <label class="schalter"><input type="checkbox" id="e-abend" ${e.abendfrage?.an ? 'checked' : ''}><span>Abendfrage: täglich fragen, ob vom Tag noch etwas festzuhalten ist</span></label>
+    <label class="feld"><span>Uhrzeit der Abendfrage</span><input id="e-abend-zeit" type="time" value="${esc(e.abendfrage?.uhrzeit || '18:30')}"></label>
+    <label class="schalter"><input type="checkbox" id="e-vorlesen" ${e.vorlesenAuto ? 'checked' : ''}><span>Antworten auf Fragen automatisch vorlesen</span></label>
+    ${verbunden() ? `<div class="knoepfe"><button class="knopf" data-a="kal-abo">${ic('i-kal')}iPhone-Kalender abonnieren</button></div><p class="hinweis">Mit Abo erinnert der iPhone-Kalender an Termine und stellt die Abendfrage.</p>` : ''}
+    <h3>Nicht speichern</h3>
+    ${(e.gesperrt || []).length ? (e.gesperrt || []).map((g, i) => `<div class="sperre"><span>${esc(g.name || g.tel || g.email)}${g.name && (g.tel || g.email) ? ' · ' + esc(g.tel || g.email) : ''}</span><button class="knopf klein" data-a="sperre-weg" data-i="${i}">Wieder speichern</button></div>`).join('') : '<p class="hinweis">Von niemandem ausgeschlossen. Über „Nicht speichern“ an einer Nachricht lässt sich ein Absender ausschließen.</p>'}
     <h3>Konto</h3>
     ${verbunden() ? `<div class="hinweis">Angemeldet am Server ${esc(S.einst.server.replace(/^https:\/\//, ''))}. Alle Geräte mit diesem Passwort sehen dieselben Daten.${S.einst.syncZeit ? ' Zuletzt abgeglichen ' + zeitKurz(new Date(S.einst.syncZeit).toISOString()) + '.' : ''}</div>
     <div class="knoepfe"><button class="knopf" id="e-sync">Jetzt abgleichen</button><button class="knopf" id="e-abmelden">Abmelden</button></div>`
@@ -659,7 +878,8 @@ function einstellungenBlatt() {
     <div class="knoepfe"><button class="knopf" id="e-export">Backup sichern</button><label class="knopf">Backup laden<input id="e-import" type="file" accept="application/json,.json" hidden></label></div>
     <div class="knoepfe">${verbunden() ? '<button class="knopf" id="e-neuladen">Dieses Gerät neu laden</button>' : '<button class="knopf" id="e-demo">Beispieldaten</button><button class="knopf" id="e-loeschen" style="color:var(--o-tief)">Alles löschen</button>'}</div>
     <p class="hinweis" style="margin-top:12px">klaudi ${APP_VERSION}</p>`);
-  const lies = () => ({ ...S.einst, name: $('#e-name').value.trim(), firma: $('#e-firma').value.trim(), rolle: $('#e-rolle').value, signatur: $('#e-sig').value.trim(), stil: $('#e-stil').value.trim() === STANDARD_STIL ? '' : $('#e-stil').value.trim(), apiKey: $('#e-key') ? $('#e-key').value.trim() : S.einst.apiKey, modell: $('#e-modell').value.trim() || STANDARD_MODELL, effort: $('#e-effort').value });
+  const lies = () => ({ ...S.einst, name: $('#e-name').value.trim(), firma: $('#e-firma').value.trim(), rolle: $('#e-rolle').value, signatur: $('#e-sig').value.trim(), stil: $('#e-stil').value.trim() === STANDARD_STIL ? '' : $('#e-stil').value.trim(), apiKey: $('#e-key') ? $('#e-key').value.trim() : S.einst.apiKey, modell: $('#e-modell').value.trim() || STANDARD_MODELL, effort: $('#e-effort').value, vorlesenAuto: $('#e-vorlesen').checked, abendfrage: abendLesen() });
+  const abendLesen = () => { const an = $('#e-abend').checked, uhrzeit = $('#e-abend-zeit').value || '18:30', a = S.einst.abendfrage || {}; return { an, uhrzeit, seit: an && a.an && a.seit ? a.seit : isoTag(new Date()) }; };
   $('#e-ok').onclick = async () => { await einstSpeichern(lies()); toast('Gespeichert.'); blattZu(); render(); };
   $('#e-sync') && ($('#e-sync').onclick = () => { blattZu(); synchronisieren(true); });
   $('#e-abmelden') && ($('#e-abmelden').onclick = async () => { if (!confirm('Auf diesem Gerät abmelden? Die Daten bleiben auf dem Server.')) return; await synchronisieren(); fetch(S.einst.server + '/api/logout', { method: 'POST', headers: { Authorization: 'Bearer ' + S.einst.token } }).catch(() => {}); S.einst = await einstellungenSpeichern({ ...S.einst, token: '' }); blattZu(); render(); anmeldeBlatt(); });
@@ -763,6 +983,9 @@ async function anwenden(a) {
     return;
   }
   if (a.geloescht) { await db.loesche(a.s, a.id); S[a.s] = S[a.s].filter(x => x.id !== a.id); return; }
+  if (a.s === 'eingang' && !$('#blatt').hidden && $('#blatt').dataset.eingang === a.id && a.obj?.status === 'erledigt' && S.eingang.find(x => x.id === a.id)?.status !== 'erledigt') {
+    setTimeout(() => { toast('Auf einem anderen Gerät schon erledigt.'); zeigeEingang(a.id); }, 0);
+  }
   await db.speichere(a.s, a.obj);
   const i = S[a.s].findIndex(x => x.id === a.id);
   if (i >= 0) S[a.s][i] = a.obj; else S[a.s].push(a.obj);
@@ -799,9 +1022,7 @@ async function neueNachrichtenEinordnen() {
   let meine = 0;
   for (const e of neu) {
     if (!(await nehmen(S.einst, e.id).catch(() => false))) { fremdGenommen.add(e.id); continue; }
-    const tel = String(e.tel || '').replace(/\D/g, '');
-    const k = tel.length >= 6 && S.kontakte.find(x => x.tel && String(x.tel).replace(/\D/g, '').replace(/^0+/, '').endsWith(tel.slice(-9)));
-    if (k) { e.kontaktId = k.id; e.von = k.name; }
+    if (gesperrt(e)) { await entfernen('eingang', e.id); continue; }
     e.roh = false;
     await speichern('eingang', e);
     meine++;
@@ -811,11 +1032,56 @@ async function neueNachrichtenEinordnen() {
 }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') synchronisieren(); });
 
+// Nicht speichern: einmal fragen, ob nur diese Nachricht oder alles von diesem Absender
+function nichtSpeichern(e) {
+  const wer = kontakt(e.kontaktId)?.name || e.von || e.tel || e.email || 'diesem Absender';
+  blatt(kopfBlatt('Nicht speichern') + `<p>Gilt das nur für diese Nachricht oder für alles von ${esc(wer)}?</p>
+    <div class="antworten"><button class="knopf gross" id="ns-eine">Nur diese Nachricht</button><button class="knopf gross" id="ns-alle">Alles von ${esc(wer)}</button><button class="knopf gross" data-a="zu">Abbrechen</button></div>`);
+  $('#ns-eine').onclick = async () => { await entfernen('eingang', e.id); blattZu(); render(); toast('Nicht gespeichert.'); };
+  $('#ns-alle').onclick = async () => {
+    const g = { name: e.von || '', tel: e.tel || kontakt(e.kontaktId)?.tel || '', email: e.email || kontakt(e.kontaktId)?.email || '', seit: new Date().toISOString() };
+    await einstSpeichern({ ...S.einst, gesperrt: [...(S.einst.gesperrt || []), g] });
+    for (const x of S.eingang.filter(x => x.status === 'nichtzugeordnet' && gesperrt(x))) await entfernen('eingang', x.id);
+    if (S.eingang.includes(e)) await entfernen('eingang', e.id);
+    blattZu(); render(); toast('Von diesem Absender speichert klaudi nichts mehr.');
+  };
+}
+
+// Rückfrage per Sprache beantworten („Heizung“)
+function rueckfrageSprechen(e) {
+  const opts = (e.vorlage?.rueckfrage?.optionen || []).filter(o => projekt(o.projekt_id));
+  blatt(kopfBlatt('Antwort sprechen') + `<p>${esc(e.vorlage?.rueckfrage?.frage || 'Zu welchem Projekt?')}</p><textarea id="rs-text" placeholder="z.B. ${esc(opts[0]?.text || 'Projektname')}"></textarea>
+    <div class="knoepfe"><button class="knopf ja" id="rs-ok">Fertig</button></div>`, { beiSchliessen: () => { erkennung?.stop(); erkennung = null; } });
+  erkennung = spracheStarten({ beiText: t => $('#rs-text').value = t, beiEnde: () => { erkennung = null; }, beiFehler: () => { erkennung = null; $('#rs-text')?.focus(); } });
+  if (!erkennung) $('#rs-text').focus();
+  $('#rs-ok').onclick = async () => {
+    erkennung?.stop();
+    const t = $('#rs-text').value.trim();
+    const kand = [...opts.map(o => ({ id: o.projekt_id, felder: [o.text, projekt(o.projekt_id).name] })), ...S.projekte.filter(p => p.status !== 'abgeschlossen').map(p => ({ id: p.id, felder: projektFelder(p) }))];
+    const treff = kand.find(x => treffer(t, x.felder)) || kand.find(x => t.split(/\s+/).some(w => w.length > 3 && treffer(w, x.felder)));
+    if (/^(keins?|keine davon|nichts davon)/i.test(t)) { e.status = 'nichtzugeordnet'; await speichern('eingang', e); blattZu(); return render(); }
+    if (!treff) return toast('Nicht verstanden. Tippe die Antwort an.');
+    blattZu(); await rueckfrageAntwort(e, treff.id);
+  };
+}
+
+// Kalender-Abo: klaudi-Termine erscheinen im iPhone-Kalender, ohne Doppelpflege
+async function kalenderAbo() {
+  if (!verbunden()) return toast('Dafür bitte am Server anmelden.');
+  try {
+    const { url } = await worker('/api/kalender');
+    S.einst = await einstellungenSpeichern({ ...S.einst, kalenderAbo: true });
+    blatt(kopfBlatt('iPhone-Kalender') + `<p>Tippe auf „Abonnieren“. Danach stehen alle Termine aus klaudi automatisch in deinem iPhone-Kalender und aktualisieren sich von selbst.</p>
+      <div class="knoepfe"><a class="knopf ja" href="${esc(url.replace(/^https?:/, 'webcal:'))}">${ic('i-kal')}Abonnieren</a></div>
+      <p class="hinweis">Der Link ist geheim und gehört nur dir. Erinnerungen zeigt das iPhone bei Abos nur, wenn unter Einstellungen → Kalender → Accounts → Abonnierte Kalender „Hinweise entfernen“ aus ist.</p>`);
+  } catch (err) { toast(err.message, 5000); }
+}
+
 // ---------- Ereignisse ----------
 document.querySelectorAll('.tab').forEach(b => b.onclick = () => { S.tab = b.dataset.tab; S.ansicht = null; S.suche = ''; render(); inhalt.scrollTop = 0; });
 $('#k-home').onclick = () => { S.tab = 'projekte'; S.ansicht = null; render(); inhalt.scrollTop = 0; };
 $('#k-glocke').onclick = () => { const o = offen(); if (o.length) zeigeEingang(o[0].id); else toast('Nichts offen.'); };
-$('#f-sprechen').onclick = () => erfassen({ kanal: 'memo', sofortSprechen: true, projektId: S.ansicht?.typ === 'projekt' ? S.ansicht.id : '' });
+$('#f-sprechen').onclick = () => sprechModus();
 $('#f-mehr').onclick = mehrMenue;
 
 document.addEventListener('click', async ev => {
@@ -829,6 +1095,7 @@ document.addEventListener('click', async ev => {
     case 'projekt': S.ansicht = { typ: 'projekt', id }; blattZu(); render(); inhalt.scrollTop = 0; break;
     case 'kontakt': S.ansicht = { typ: 'kontakt', id, von: S.ansicht?.typ === 'projekt' ? 'projekt' : '', zurueckZu: S.ansicht }; blattZu(); render(); inhalt.scrollTop = 0; break;
     case 'zurueck': S.ansicht = S.ansicht?.zurueckZu || null; render(); break;
+
     case 'neues-projekt': projektFormular(); break;
     case 'projekt-bearbeiten': projektFormular(projekt(id)); break;
     case 'kontakt-neu': kontaktFormular(); break;
@@ -843,6 +1110,27 @@ document.addEventListener('click', async ev => {
     case 'woche': { const d = new Date(S.tagAuswahl + 'T12:00:00'); d.setDate(d.getDate() + +b.dataset.d); S.tagAuswahl = isoTag(d); render(); break; }
     case 'tag-ics': kalenderExport(S.termine.filter(t => t.datum === S.tagAuswahl)); break;
     case 'neu-ordnen': { const e = S.eingang.find(x => x.id === id); await zuordnungAnwenden(e); e.vorlage = null; einordnen(e); zeigeEingang(id); break; }
+    case 'vorlesen': { const e = S.eingang.find(x => x.id === id); if (!vorlesen([e.vorlage?.zusammenfassung && e.text?.length > 400 ? e.vorlage.zusammenfassung : e.text].join(' '))) toast('Vorlesen geht auf diesem Gerät nicht.'); break; }
+    case 'rf-wahl': { const e = S.eingang.find(x => x.id === id); blattZu(); await rueckfrageAntwort(e, b.dataset.p); break; }
+    case 'rf-keine': { const e = S.eingang.find(x => x.id === id); e.status = 'nichtzugeordnet'; await speichern('eingang', e); blattZu(); render(); break; }
+    case 'rf-sprechen': rueckfrageSprechen(S.eingang.find(x => x.id === id)); break;
+    case 'nz-liste': S.ansicht = { typ: 'nz' }; render(); inhalt.scrollTop = 0; break;
+    case 'nz-neu': {
+      const e = S.eingang.find(x => x.id === id);
+      const name = e.vorlage?.neues_projekt?.name || prompt('Name des neuen Projekts', '');
+      if (!name) break;
+      const p = await speichern('projekte', { id: neueId('p'), name, adresse: e.vorlage?.neues_projekt?.adresse || '', status: 'läuft', beteiligte: [], vermerke: [], erstellt: new Date().toISOString() });
+      await rueckfrageAntwort(e, p.id); break;
+    }
+    case 'nz-weg': nichtSpeichern(S.eingang.find(x => x.id === id)); break;
+    case 'archiv': S.archivAuf = !S.archivAuf; render(); break;
+    case 'sperre-weg': {
+      const g = [...(S.einst.gesperrt || [])]; g.splice(+b.dataset.i, 1);
+      await einstSpeichern({ ...S.einst, gesperrt: g }); blattZu(); einstellungenBlatt(); toast('Wird wieder gespeichert.'); break;
+    }
+    case 'abend-ja': await einstSpeichern({ ...S.einst, abendfrageTag: isoTag(new Date()) }); render(); sprechModus(); break;
+    case 'abend-nein': await einstSpeichern({ ...S.einst, abendfrageTag: isoTag(new Date()) }); render(); break;
+    case 'kal-abo': kalenderAbo(); break;
     case 'erledigen': { const e = S.eingang.find(x => x.id === id); await allesUebernehmen(e); blattZu(); toast('Im Projekt abgelegt.'); render(); break; }
     case 'eingang-loeschen': if (confirm('Diesen Eingang löschen?')) { await entfernen('eingang', id); blattZu(); render(); } break;
     case 'ew-bearbeiten': {
@@ -904,6 +1192,7 @@ async function start() {
   if (q.get('paket')) { await startpaketLaden(q.get('paket')); history.replaceState(null, '', location.pathname); }
   else if (!S.einst.eingerichtet || (!verbunden() && (S.einst.server || SERVER) && !S.einst.nurLokal)) anmeldeBlatt();
   await synchronisieren();
+  if (q.get('abend')) { history.replaceState(null, '', location.pathname); if (S.einst.eingerichtet) { await einstSpeichern({ ...S.einst, abendfrageTag: isoTag(new Date()) }); render(); sprechModus(); } }
   if (q.get('text')) { erfassen({ kanal: q.get('kanal') || 'wa', text: q.get('text'), von: q.get('von') || '' }); history.replaceState(null, '', location.pathname); }
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 }

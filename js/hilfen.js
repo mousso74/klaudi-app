@@ -133,3 +133,20 @@ export function spracheStarten({ beiText, beiEnde, beiFehler }) {
   try { r.start(); } catch (e) { beiFehler?.(e.message); return null; }
   return r;
 }
+
+// Vorlesen (Sprachausgabe des Geräts, deutsch). Gibt false zurück, wenn nicht verfügbar.
+let sprecher = null;
+export function vorlesen(text, { beiEnde } = {}) {
+  if (!('speechSynthesis' in window)) return false;
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(String(text || ''));
+  u.lang = 'de-DE'; u.rate = 1.02;
+  const stimme = speechSynthesis.getVoices().find(v => v.lang?.startsWith('de') && /Anna|Helena|Markus|Premium|Enhanced/i.test(v.name)) || speechSynthesis.getVoices().find(v => v.lang?.startsWith('de'));
+  if (stimme) u.voice = stimme;
+  u.onend = () => { sprecher = null; beiEnde?.(); };
+  sprecher = u;
+  speechSynthesis.speak(u);
+  return true;
+}
+export function vorlesenStopp() { if ('speechSynthesis' in window) speechSynthesis.cancel(); sprecher = null; }
+export const liestVor = () => !!sprecher;

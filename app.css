@@ -166,4 +166,28 @@ textarea.entwurf{width:100%;border:1.5px solid var(--o);outline:0;resize:vertica
 .suche input{flex:1;border:0;background:none;padding:11px 0;outline:0;font-size:16px}
 .ohne{opacity:.5}
 
-.toast{position:fixed;left:50%;bottom:calc(90px + var(--unten));transform:translateX(-50%);background:var(--asphalt);color:#fff;padding:10px 16px;border-radius:14px;font-weight:600;font-size:.92em;z-index:30;max-width:90vw;text-align:center}
+.toast{pointer-events:none;position:fixed;left:50%;bottom:calc(90px + var(--unten));transform:translateX(-50%);background:var(--asphalt);color:#fff;padding:10px 16px;border-radius:14px;font-weight:600;font-size:.92em;z-index:30;max-width:90vw;text-align:center}
+
+/* aisisto: Rückfrage, große Antwortknöpfe, Zuhören, Antworten */
+.karte.frage{border-color:var(--o);box-shadow:0 0 0 1px var(--o) inset}
+.antworten{display:flex;flex-direction:column;gap:8px;margin-top:10px}
+.knopf.gross{width:100%;min-height:52px;font-size:1em;justify-content:flex-start;text-align:left;padding:12px 16px}
+.plist.nz .ordner{background:var(--pf);color:var(--pft)}
+.warnung{background:#FFF4E5;color:#8a4b00;border-radius:12px;padding:9px 12px;font-size:.9em;margin-top:8px}
+.warnung p{margin:2px 0}
+#blatt.dunkel .blatt-huelle{background:var(--asphalt);color:#fff}
+#blatt.dunkel .blatt-griff{background:#444}
+.zuhoeren{padding:6px 0 4px}
+.zh-kopf{display:flex;align-items:center;gap:8px;font-size:1.3em;font-weight:700;margin:4px 0 6px;color:var(--o)}
+.zh-kopf svg{width:24px;height:24px;animation:puls 1.6s ease-in-out infinite}
+.zh-hinweis{color:#b9bcc2;font-size:.95em}
+.zuhoeren textarea{width:100%;min-height:140px;background:#262626;color:#fff;border:1.5px solid #3a3a3a;border-radius:14px;padding:12px;font-size:1.1em;outline:0;resize:vertical;margin-top:8px}
+.zuhoeren textarea:focus{border-color:var(--o)}
+.zuhoeren .knopf:not(.ja){background:#2f2f2f;color:#fff}
+.gesagt{color:var(--l);font-style:italic}
+.antwort{font-size:1.08em;line-height:1.5;background:var(--fl);border-radius:14px;padding:12px 14px;white-space:pre-wrap}
+.quellen{margin-top:8px}
+.schalter{display:flex;gap:10px;align-items:flex-start;margin:10px 0;font-size:.95em}
+.schalter input{width:22px;height:22px;flex:0 0 22px;accent-color:var(--o);margin:0}
+.sperre{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px solid var(--rand)}
+.banner{background:#E8F7EE;color:#14753c;border-radius:12px;padding:9px 12px;font-weight:600;margin-bottom:8px}

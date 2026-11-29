@@ -74,6 +74,14 @@ export default {
       return new Response('ok');
     }
 
+    // ---------- Kalender-Abo (öffentlich, der geheime Schlüssel steht im Link) ----------
+    const kal = url.pathname.match(/^\/kalender\/([0-9a-f]{32,64})\.ics$/);
+    if (kal && req.method === 'GET') {
+      const k = (await env.DB.prepare(`SELECT v FROM meta WHERE k = 'kal'`).first())?.v;
+      if (!k || !gleich(kal[1], k)) return new Response('Nicht gefunden', { status: 404 });
+      return new Response(await kalenderIcs(env), { headers: { 'Content-Type': 'text/calendar; charset=utf-8', 'Cache-Control': 'no-cache' } });
+    }
+
     // ---------- Anmeldung ----------
     if (url.pathname === '/api/login' && req.method === 'POST') {
       if (!env.APP_PASSWORT) return json({ fehler: 'Auf dem Server ist kein Passwort hinterlegt.' }, 500);
@@ -187,7 +195,16 @@ export default {
       return json({ ok: true, id: antwort.messages?.[0]?.id });
     }
 
-    if (url.pathname === '/api/status') return json({ ok: true, version: 3, claude: !!env.ANTHROPIC_API_KEY, whatsapp: !!(env.WA_TOKEN && env.WA_PHONE_ID) });
+    // ---------- Kalender-Abo: geheimen Link holen (neu: true erzeugt einen neuen, der alte gilt dann nicht mehr) ----------
+    if (url.pathname === '/api/kalender' && (req.method === 'GET' || req.method === 'POST')) {
+      const neu = req.method === 'POST' && (await req.json().catch(() => ({}))).neu;
+      if (neu) await env.DB.prepare(`DELETE FROM meta WHERE k = 'kal'`).run();
+      await env.DB.prepare(`INSERT OR IGNORE INTO meta (k, v) VALUES ('kal', ?)`).bind(zufall(24)).run();
+      const k = (await env.DB.prepare(`SELECT v FROM meta WHERE k = 'kal'`).first()).v;
+      return json({ url: `${url.origin}/kalender/${k}.ics` });
+    }
+
+    if (url.pathname === '/api/status') return json({ ok: true, version: 4, claude: !!env.ANTHROPIC_API_KEY, whatsapp: !!(env.WA_TOKEN && env.WA_PHONE_ID) });
 
     return json({ fehler: 'Unbekannter Pfad' }, 404);
   }
@@ -209,6 +226,61 @@ async function schreiben(env, e, von) {
     .bind(e.s, e.id, t, e.geloescht ? 1 : 0, stuecke.length ? null : text, stuecke.length, von));
   await env.DB.batch(q);
   return true;
+}
+
+// ---------- Kalender-Feed (ICS) aus den Terminen, dazu täglich die Abendfrage ----------
+const VTIMEZONE = ['BEGIN:VTIMEZONE', 'TZID:Europe/Berlin',
+  'BEGIN:DAYLIGHT', 'TZOFFSETFROM:+0100', 'TZOFFSETTO:+0200', 'TZNAME:CEST', 'DTSTART:19700329T020000', 'RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU', 'END:DAYLIGHT',
+  'BEGIN:STANDARD', 'TZOFFSETFROM:+0200', 'TZOFFSETTO:+0100', 'TZNAME:CET', 'DTSTART:19701025T030000', 'RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU', 'END:STANDARD',
+  'END:VTIMEZONE'];
+const icsText = s => String(s || '').replace(/[\\;,]/g, m => '\\' + m).replace(/\r?\n/g, '\\n');
+const zwei = n => String(n).padStart(2, '0');
+// Ortszeit ohne Zeitzonen-Rechnung: Datum + Uhrzeit + Minuten → JJJJMMTTTHHMMSS
+export function ortszeit(datum, uhrzeit, plusMin = 0) {
+  const [j, m, t] = datum.split('-').map(Number), [h, mi] = String(uhrzeit || '0:0').split(':').map(Number);
+  const d = new Date(Date.UTC(j, m - 1, t, h, (mi || 0) + plusMin));
+  return `${d.getUTCFullYear()}${zwei(d.getUTCMonth() + 1)}${zwei(d.getUTCDate())}T${zwei(d.getUTCHours())}${zwei(d.getUTCMinutes())}00`;
+}
+// Zeilen über 75 Zeichen falten (RFC 5545)
+function falten(z) {
+  const raus = []; let rest = z;
+  while (rest.length > 74) { raus.push(rest.slice(0, 74)); rest = ' ' + rest.slice(74); }
+  raus.push(rest); return raus.join('\r\n');
+}
+export function icsBauen(termine, projekte, profil, appUrl, jetzt = new Date()) {
+  const stempel = jetzt.toISOString().replace(/[-:]/g, '').replace(/\.\d+/, '');
+  const nachId = Object.fromEntries(projekte.map(p => [p.id, p]));
+  const z = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//klaudi//DE', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH', 'X-WR-CALNAME:klaudi', 'X-WR-TIMEZONE:Europe/Berlin', 'REFRESH-INTERVAL;VALUE=DURATION:PT15M', 'X-PUBLISHED-TTL:PT15M', ...VTIMEZONE];
+  for (const t of termine) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(t.datum || '')) continue;
+    const p = nachId[t.projektId];
+    z.push('BEGIN:VEVENT', `UID:${t.id}@klaudi`, `DTSTAMP:${stempel}`);
+    if (/^\d{1,2}:\d{2}$/.test(t.uhrzeit || '')) z.push(`DTSTART;TZID=Europe/Berlin:${ortszeit(t.datum, t.uhrzeit)}`, `DTEND;TZID=Europe/Berlin:${ortszeit(t.datum, t.uhrzeit, t.dauerMin || 60)}`);
+    else z.push(`DTSTART;VALUE=DATE:${t.datum.replace(/-/g, '')}`, `DTEND;VALUE=DATE:${ortszeit(t.datum, '0:00', 1440).slice(0, 8)}`);
+    z.push(`SUMMARY:${icsText((p ? p.name + ' · ' : '') + (t.titel || 'Termin'))}`);
+    if (t.notiz) z.push(`DESCRIPTION:${icsText(t.notiz)}`);
+    if (p?.adresse) z.push(`LOCATION:${icsText(p.adresse)}`);
+    if (t.erinnerungMin > 0) z.push('BEGIN:VALARM', 'ACTION:DISPLAY', `DESCRIPTION:${icsText(t.titel || 'Termin')}`, `TRIGGER:-PT${Math.round(t.erinnerungMin)}M`, 'END:VALARM');
+    z.push('END:VEVENT');
+  }
+  const a = profil?.abendfrage;
+  if (a?.an && /^\d{1,2}:\d{2}$/.test(a.uhrzeit || '')) {
+    const seit = a.seit || jetzt.toISOString().slice(0, 10);
+    z.push('BEGIN:VEVENT', 'UID:abendfrage@klaudi', `DTSTAMP:${stempel}`, `DTSTART;TZID=Europe/Berlin:${ortszeit(seit, a.uhrzeit)}`, `DTEND;TZID=Europe/Berlin:${ortszeit(seit, a.uhrzeit, 5)}`,
+      'RRULE:FREQ=DAILY', 'SUMMARY:klaudi: Noch etwas für heute?', 'DESCRIPTION:Kurz sagen\\, was heute noch abgelegt werden soll.', ...(appUrl ? [`URL:${appUrl}?abend=1`] : []),
+      'TRANSP:TRANSPARENT', 'BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:klaudi: Noch etwas für heute?', 'TRIGGER:PT0M', 'END:VALARM', 'END:VEVENT');
+  }
+  z.push('END:VCALENDAR');
+  return z.map(falten).join('\r\n') + '\r\n';
+}
+async function kalenderIcs(env) {
+  const alle = async s => {
+    const { results = [] } = await env.DB.prepare('SELECT s, id, t, st, geloescht, obj, teile FROM daten WHERE s = ? AND geloescht = 0').bind(s).all();
+    return Promise.all(results.map(z => zeileLesen(env, z).then(e => e.obj).catch(() => null))).then(l => l.filter(Boolean));
+  };
+  const [termine, projekte, profil] = [await alle('termine'), await alle('projekte'), (await lesen(env, 'einstellungen', 'profil'))?.obj];
+  const ab = new Date(Date.now() - 90 * TAG).toISOString().slice(0, 10);
+  return icsBauen(termine.filter(t => (t.datum || '') >= ab), projekte, profil, env.APP_ORIGIN ? env.APP_ORIGIN + (env.APP_PFAD || '/klaudi-app/') : '');
 }
 
 async function lesen(env, s, id) {

@@ -66,7 +66,8 @@ export async function appServer({ server = '' } = {}) {
   const s = http.createServer((req, res) => {
     let p = decodeURIComponent(new URL(req.url, 'http://x').pathname);
     if (p.endsWith('/')) p += 'index.html';
-    if (p === '/js/config.js' && server) { res.writeHead(200, { 'content-type': 'text/javascript' }); return res.end(`export const SERVER = ${JSON.stringify(server)};`); }
+    // Testserver statt echter Adresse; ohne server: rein lokal
+    if (p === '/js/config.js') { res.writeHead(200, { 'content-type': 'text/javascript' }); return res.end(`export const SERVER = ${JSON.stringify(server)};`); }
     const datei = path.join(WURZEL, p);
     if (!datei.startsWith(WURZEL) || !fs.existsSync(datei) || fs.statSync(datei).isDirectory()) { res.writeHead(404); return res.end(); }
     res.writeHead(200, { 'content-type': typen[path.extname(datei)] || 'application/octet-stream', 'cache-control': 'no-store' });

@@ -13,7 +13,8 @@ const VORLAGE = {
   projekt_id: 'p_a', neues_projekt: { name: '', adresse: '' }, kontakt_id: 'k_1', neuer_kontakt: { name: '', firma: '', rolle: '', tel: '', email: '' },
   titel: 'Kabel verlegt · Alpha', zusammenfassung: 'Erika meldet: Kabel liegt, Abnahme kann kommen.', chip: 'Info', dringend: false,
   entwuerfe: [{ kontakt_id: 'k_1', empfaenger: 'Erika Elektro', kanal: 'wa', betreff: '', text: 'Danke, passt. Abnahme wie geplant.' }],
-  termine: [], aufgaben: [], vermerke: [{ art: 'Info', text: 'Kabel verlegt' }]
+  termine: [], aufgaben: [], vermerke: [{ art: 'Info', text: 'Kabel verlegt' }],
+  sicherheit: 0.92, rueckfrage: { frage: '', optionen: [] }, antwort_noetig: true
 };
 
 let browser, W, A, APP, APP_LOKAL;
@@ -147,6 +148,17 @@ test('Zwei iPhones: Anmeldung, Startpaket, Sync, Löschen, WhatsApp, Claude übe
     assert.equal(g.p.anfragen.filter(x => x.url.includes('api.anthropic.com')).length, 0);
     assert.equal(g.p.anfragen.filter(x => JSON.stringify(x.headers).includes(ANTHROPIC_KEY)).length, 0);
   }
+
+  // Kalender-Abo: A holt den geheimen Link, der Feed enthält die Termine vom Server
+  await a.p.click('.tab[data-tab="kalender"]');
+  await a.p.click('[data-a="kal-abo"]');
+  await sichtbar(a.p, '#blatt a[href^="webcal:"]');
+  const abo = (await a.p.getAttribute('#blatt a[href^="webcal:"]', 'href')).replace(/^webcal:/, 'http:');
+  assert.ok(abo.startsWith(W.url.replace(/^https?:/, 'http:') + '/kalender/'), abo);
+  const feed = await (await fetch(abo)).text();
+  assert.match(feed, /BEGIN:VCALENDAR[\s\S]*Testhaus Alpha · Abnahme Elektro/);
+  await a.p.click('#blatt [data-a="zu"]');
+  await a.p.click('#k-home');
 
   // Abmelden auf B → Anmeldung erscheint, Sitzung ist ungültig
   await b.p.click('#f-mehr'); await b.p.click('#blatt [data-m="einst"]');

@@ -1,8 +1,8 @@
 // Offline-Cache für die App-Hülle. Version hochzählen, wenn sich Dateien ändern.
-const VERSION = 'klaudi-v3';
+const VERSION = 'klaudi-v4';
 const DATEIEN = [
   './', 'index.html', 'app.css', 'manifest.webmanifest',
-  'js/app.js', 'js/db.js', 'js/ki.js', 'js/hilfen.js', 'js/demo.js', 'js/sync.js', 'js/config.js',
+  'js/app.js', 'js/db.js', 'js/ki.js', 'js/hilfen.js', 'js/demo.js', 'js/sync.js', 'js/config.js', 'js/rechnen.js',
   'vendor/anthropic.mjs',
   'assets/wortmarke.svg', 'assets/fonts/inter-var-opsz.woff2',
   'assets/icons/logo.svg', 'assets/icons/icon-192.png', 'assets/icons/apple-touch-icon.png'

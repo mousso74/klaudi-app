@@ -6,6 +6,7 @@ workers_dev = true
 [vars]
 GRAPH_VERSION = "v23.0"
 APP_ORIGIN = "https://mousso74.github.io"
+APP_PFAD = "/klaudi-app/"
 
 # Die ID setzt der GitHub-Workflow beim Deployment automatisch ein.
 [[d1_databases]]

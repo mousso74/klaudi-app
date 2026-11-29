@@ -39,7 +39,7 @@ test('Anmeldung: falsches Passwort, richtiges Passwort, geschützte Pfade', asyn
   x = await json('/api/login', { body: { passwort: PASSWORT, geraet: 'iPhone' } });
   assert.equal(x.status, 200); assert.equal(x.d.token.length, 64); assert.equal(x.d.claude, true); assert.equal(x.d.whatsapp, true);
   x = await json('/api/status', { token: x.d.token });
-  assert.equal(x.status, 200); assert.equal(x.d.version, 3);
+  assert.equal(x.status, 200); assert.equal(x.d.version, 4);
 });
 
 test('Anmeldung: Sperre nach 10 Fehlversuchen je IP', async () => {
@@ -167,4 +167,53 @@ test('WhatsApp senden über die Cloud API', async () => {
   assert.equal(g.headers.authorization, 'Bearer wa-token');
   assert.deepEqual(JSON.parse(g.body).to, '491701234567');
   assert.equal((await json('/api/senden', { token: t, body: { an: '', text: '' } })).status, 400);
+});
+
+test('Kalender-Abo: geheimer Link, Termine mit Erinnerung, Abendfrage, gelöschte fehlen', async () => {
+  const t = await login();
+  const jetzt = Date.now(), morgen = new Date(jetzt + 86400000).toISOString().slice(0, 10);
+  await json('/api/sync', { token: t, body: { aenderungen: [
+    { s: 'projekte', id: 'pk1', t: jetzt, obj: { id: 'pk1', name: 'Haus Lind', adresse: 'Lindenweg 3, München' } },
+    { s: 'termine', id: 'tk1', t: jetzt, obj: { id: 'tk1', projektId: 'pk1', titel: 'Abnahme Estrich, Teil 2', datum: morgen, uhrzeit: '23:30', dauerMin: 90, erinnerungMin: 60, notiz: 'Zeile1\nZeile2' } },
+    { s: 'termine', id: 'tk2', t: jetzt, obj: { id: 'tk2', titel: 'Ganztägig', datum: morgen, uhrzeit: '' } },
+    { s: 'termine', id: 'tk3', t: jetzt, geloescht: true, obj: null },
+    { s: 'einstellungen', id: 'profil', t: jetzt, obj: { id: 'profil', name: 'Test', abendfrage: { an: true, uhrzeit: '18:30', seit: '2026-11-01' } } }
+  ] } });
+  // ohne Anmeldung kein Link
+  assert.equal((await json('/api/kalender')).status, 401);
+  const { d } = await json('/api/kalender', { token: t });
+  assert.match(d.url, /\/kalender\/[0-9a-f]{48}\.ics$/);
+  // gleicher Link bei erneutem Abruf
+  assert.equal((await json('/api/kalender', { token: t })).d.url, d.url);
+  const pfad = new URL(d.url).pathname;
+  const r = await fetch(W.url + pfad);
+  assert.equal(r.status, 200);
+  assert.match(r.headers.get('content-type'), /text\/calendar/);
+  const ics = await r.text();
+  const f = ics.replace(/\r\n /g, '');
+  assert.ok(ics.startsWith('BEGIN:VCALENDAR\r\n') && ics.endsWith('END:VCALENDAR\r\n'));
+  assert.ok(ics.split('\r\n').every(z => z.length <= 75), 'Zeilen gefaltet');
+  const tag = morgen.replace(/-/g, '');
+  assert.match(f, new RegExp(`DTSTART;TZID=Europe/Berlin:${tag}T233000`));
+  // 23:30 + 90 Min. geht in den nächsten Tag
+  const ueber = new Date(Date.UTC(+morgen.slice(0, 4), +morgen.slice(5, 7) - 1, +morgen.slice(8, 10) + 1)).toISOString().slice(0, 10).replace(/-/g, '');
+  assert.match(f, new RegExp(`DTEND;TZID=Europe/Berlin:${ueber}T010000`));
+  assert.match(f, /SUMMARY:Haus Lind · Abnahme Estrich\\, Teil 2/);
+  assert.match(f, /DESCRIPTION:Zeile1\\nZeile2/);
+  assert.match(f, /LOCATION:Lindenweg 3\\, München/);
+  assert.match(f, /TRIGGER:-PT60M/);
+  assert.match(f, new RegExp(`DTSTART;VALUE=DATE:${tag}`));
+  assert.ok(!f.includes('tk3@klaudi'));
+  assert.match(f, /UID:abendfrage@klaudi[\s\S]*DTSTART;TZID=Europe\/Berlin:20261101T183000[\s\S]*RRULE:FREQ=DAILY/);
+  assert.match(f, /BEGIN:VTIMEZONE/);
+  // falscher Schlüssel
+  assert.equal((await fetch(W.url + '/kalender/' + 'a'.repeat(48) + '.ics')).status, 404);
+  // neuer Link macht den alten ungültig
+  const neu = (await json('/api/kalender', { token: t, body: { neu: true } })).d.url;
+  assert.notEqual(neu, d.url);
+  assert.equal((await fetch(W.url + pfad)).status, 404);
+  assert.equal((await fetch(W.url + new URL(neu).pathname)).status, 200);
+  // Abendfrage aus: kein Serientermin mehr
+  await json('/api/sync', { token: t, body: { aenderungen: [{ s: 'einstellungen', id: 'profil', t: jetzt + 1, obj: { id: 'profil', abendfrage: { an: false, uhrzeit: '18:30' } } }] } });
+  assert.ok(!(await (await fetch(W.url + new URL(neu).pathname)).text()).includes('abendfrage@klaudi'));
 });

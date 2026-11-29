@@ -1,6 +1,7 @@
 // Claude-Anbindung. Der API-Schlüssel liegt nur auf dem Gerät (IndexedDB).
 import Anthropic from '../vendor/anthropic.mjs';
 import { isoTag, langDatum } from './hilfen.js';
+import { kalenderHilfe, vorlagePruefen } from './rechnen.js';
 
 export const STANDARD_MODELL = 'claude-opus-5-5';
 
@@ -25,8 +26,12 @@ const leerKontakt = { type: 'object', additionalProperties: false, required: ['n
 
 const SCHEMA = {
   type: 'object', additionalProperties: false,
-  required: ['projekt_id', 'neues_projekt', 'kontakt_id', 'neuer_kontakt', 'titel', 'zusammenfassung', 'chip', 'dringend', 'entwuerfe', 'termine', 'aufgaben', 'vermerke'],
+  required: ['projekt_id', 'neues_projekt', 'kontakt_id', 'neuer_kontakt', 'sicherheit', 'rueckfrage', 'antwort_noetig', 'titel', 'zusammenfassung', 'chip', 'dringend', 'entwuerfe', 'termine', 'aufgaben', 'vermerke'],
   properties: {
+    sicherheit: { type: 'number', description: 'Wie sicher die Zuordnung zu Projekt UND Kontakt ist, 0 bis 1. Ab 0,85 legt klaudi ohne Nachfrage ab.' },
+    rueckfrage: { type: 'object', additionalProperties: false, required: ['frage', 'optionen'], description: 'Nur bei Sicherheit unter 0,85 und bekanntem Absender: genau EINE kurze Frage mit höchstens drei Antworten, sonst frage leer und optionen leer',
+      properties: { frage: { type: 'string' }, optionen: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['text', 'projekt_id'], properties: { text: { type: 'string', description: 'Ein bis drei Wörter, z.B. „Heizung“ oder „M93 Tiefgarage“' }, projekt_id: { type: 'string' } } } } } },
+    antwort_noetig: { type: 'boolean', description: 'true nur, wenn der Absender eine Antwort, Entscheidung, Zusage oder einen Termin vom Chef erwartet' },
     projekt_id: { type: 'string', description: 'ID eines bestehenden Projekts oder leer' },
     neues_projekt: { type: 'object', additionalProperties: false, required: ['name', 'adresse'], properties: { name: { type: 'string' }, adresse: { type: 'string' } }, description: 'Nur füllen, wenn eindeutig ein neues Projekt entsteht, sonst leere Strings' },
     kontakt_id: { type: 'string', description: 'ID des Absenders, falls bekannt, sonst leer' },
@@ -49,19 +54,35 @@ function systemPrompt(einst) {
   return `Du bist klaudi, die Büroassistenz von ${einst.name || 'deinem Chef'}${einst.firma ? ' (' + einst.firma + ')' : ''}, ${rolle}.
 Arbeitsprinzip: Vorlegen statt Eingabe. Du ordnest jeden Eingang (WhatsApp, E-Mail, Mailbox-Transkript, Sprachnotiz, Foto) dem richtigen Projekt und Kontakt zu, ziehst Termine, Aufgaben und Vermerke heraus und legst fertige Antwortentwürfe vor. Nichts geht ohne Freigabe raus, du schreibst nur Entwürfe.
 
-Regeln:
-- Ordne nur zu, wenn es aus Absender, Adresse, Gewerk oder Inhalt eindeutig hervorgeht. Sonst projekt_id leer lassen.
+Regeln für die Zuordnung (die Zuordnung ist das Wichtigste, eine falsche Ablage schadet mehr als eine Rückfrage):
+- Kläre immer zwei Dinge: welche Person und welches Projekt bzw. Thema. Name allein reicht nicht.
+- Ordne nur zu, wenn es aus Absender, Nummer, Adresse, Gewerk, Kommission oder Inhalt hervorgeht. Feste Treffer aus den Regeln (REGEL-TREFFER) gelten als gesetzt.
+- sicherheit ehrlich setzen: 0,85 oder mehr nur, wenn kein anderes Projekt ernsthaft in Frage kommt.
+- Bekannter Absender, aber unklar welches Projekt: rueckfrage mit genau einer Frage und den zwei bis drei wahrscheinlichsten Projekten.
+- Unbekannter Absender ohne erkennbaren Bezug zu einem Projekt: projekt_id leer, sicherheit unter 0,5, kein neues Projekt erfinden.
+- Frühere Entscheidungen des Chefs (ENTSCHEIDUNGEN) haben Vorrang vor deiner Einschätzung.
+- Frage nie nach etwas, das in Kontakten, Projekten oder im Verlauf schon steht (z.B. Adresse, Nummer).
 - Neues Projekt nur vorschlagen, wenn klar ein neuer Auftrag oder eine neue Baustelle entsteht.
+- Entwürfe NUR, wenn antwort_noetig true ist. Reine Infos, Danke, Bestätigungen, Lesebestätigungen, Newsletter und Mails, in denen der Chef nur in CC steht: entwuerfe leer.
+- Entwürfe enthalten nie interne Hinweise, Status, Projektregeln oder Anweisungen an den Chef, nur den Text an den Empfänger.
+- Daten und Wochentage nie selbst ausrechnen, sondern aus der KALENDERHILFE nehmen. „KW 47“ ohne Tag heißt Freitag dieser Woche.
 - Erfinde keine Termine, Preise oder Zusagen. Für Terminvorschläge nur freie Zeiten laut Kalender nutzen; Termine anderer Beteiligter nur nennen, wenn sie im Kalender stehen.
 - Betrifft eine Verschiebung oder Änderung mehrere Beteiligte eines Projekts, lege für JEDEN betroffenen Beteiligten einen eigenen Entwurf an (Kanal nach vorhandener Nummer/Adresse: WhatsApp bevorzugt, sonst E-Mail).
 - Mailbox: Chip „Rückruf“, Entwurf mit Kanal tel enthält Stichpunkte für das Rückrufgespräch. Wenn Rückruf zeitlich gewünscht, Termin „Rückruf …“ anlegen.
 - Sprachnotiz vom Chef selbst (Absender „ich“): Das ist ein Diktat oder Auftrag. Halte Änderungen/Entscheidungen als Vermerke fest, lege Termine/Aufgaben an und schreibe Entwürfe nur, wenn er jemanden informieren will oder es offensichtlich nötig ist.
 - Fotos: beschreibe kurz, was zu sehen ist (z.B. Mangel), als Vermerk.
-- Keine Antwort nötig (z.B. reine Info, Newsletter): entwuerfe leer.
 - Projektspezifische Regeln unbedingt einhalten.
 
 Schreibstil der Entwürfe (im Namen von ${einst.name || 'dem Chef'}):
 ${einst.stil || STANDARD_STIL}${einst.signatur ? '\nSignatur/Gruß: ' + einst.signatur : ''}`;
+}
+
+function entscheidungen(daten) {
+  const pn = Object.fromEntries(daten.projekte.map(p => [p.id, p.name]));
+  const kn = Object.fromEntries(daten.kontakte.map(k => [k.id, k.name]));
+  return (daten.eingang || []).filter(e => e.zuordnungBestaetigt && e.projektId && pn[e.projektId])
+    .sort((a, b) => b.zeit.localeCompare(a.zeit)).slice(0, 40)
+    .map(e => `- ${kn[e.kontaktId] || e.von || 'unbekannt'}: „${(e.vorlage?.titel || e.text || '').slice(0, 60)}“ → ${pn[e.projektId]}`).join('\n') || '(noch keine)';
 }
 
 function kontextText(daten) {
@@ -86,7 +107,13 @@ KONTAKTE:
 ${JSON.stringify(k)}
 
 KALENDER (letzte 7 bis nächste 45 Tage):
-${JSON.stringify(t)}`;
+${JSON.stringify(t)}
+
+KALENDERHILFE (Datum, Wochentag, KW, Feiertage Bayern):
+${kalenderHilfe(heute, 56)}
+
+ENTSCHEIDUNGEN DES CHEFS (so hat er früher zugeordnet):
+${entscheidungen(daten)}`;
 }
 
 async function anfrage(einst, params) {
@@ -128,7 +155,7 @@ export async function ordnen(einst, daten, eingang) {
 
 NEUER EINGANG:
 Kanal: ${eingang.kanal}
-Absender: ${absender}${eingang.kontaktId ? ' (kontakt_id ' + eingang.kontaktId + ')' : ''}${eingang.projektId ? '\nVom Chef bereits zugeordnetes Projekt: ' + eingang.projektId : ''}
+Absender: ${absender}${eingang.kontaktId ? ' (kontakt_id ' + eingang.kontaktId + ')' : ''}${eingang.tel ? ' · Nummer ' + eingang.tel : ''}${eingang.email ? ' · E-Mail ' + eingang.email : ''}${eingang.projektId ? '\nVom Chef bereits zugeordnetes Projekt: ' + eingang.projektId : ''}${eingang.regel?.grund?.length ? '\nREGEL-TREFFER: ' + eingang.regel.grund.join(', ') + (eingang.regel.kontaktId ? ' · kontakt_id ' + eingang.regel.kontaktId : '') + (eingang.regel.projektId ? ' · projekt_id ' + eingang.regel.projektId : '') : ''}
 Zeit: ${new Date(eingang.zeit).toLocaleString('de-DE')}
 ${eingang.fotos?.length ? eingang.fotos.length + ' Foto(s) angehängt.\n' : ''}Inhalt:
 """
@@ -139,7 +166,58 @@ ${eingang.text || '(kein Text)'}
     messages: [{ role: 'user', content: inhalt }],
     output_config: { effort: einst.effort || 'low', format: { type: 'json_schema', schema: SCHEMA } }
   });
-  return JSON.parse(text);
+  const v = JSON.parse(text);
+  if (!v.antwort_noetig && eingang.kanal !== 'memo') v.entwuerfe = (v.entwuerfe || []).filter(x => x.kanal === 'tel');
+  return vorlagePruefen(v, daten.termine || []);
+}
+
+// ---------- Abrufen per Sprache (aisisto: Fragen mit Quelle, Vorlesen) ----------
+const SPRECH_SCHEMA = {
+  type: 'object', additionalProperties: false,
+  required: ['art', 'antwort', 'quellen', 'projekt_id', 'kontakt_id', 'nachricht', 'termin'],
+  properties: {
+    art: { type: 'string', enum: ['frage', 'ablage', 'nachricht', 'termin'], description: 'frage = er will etwas wissen; ablage = Diktat/Notiz zum Festhalten; nachricht = er verlangt ausdrücklich, dass jemandem geschrieben wird; termin = er verlangt ausdrücklich einen Termin oder eine Erinnerung' },
+    antwort: { type: 'string', description: 'Kurz und zum Vorlesen geeignet, ganze Sätze, ohne Listen. Bei frage: die Antwort. Weißt du es nicht aus den Daten: das ehrlich sagen. Bei nachricht/termin: ein Satz, was du vorbereitet hast.' },
+    quellen: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['eingang_id', 'beschreibung'], properties: { eingang_id: { type: 'string' }, beschreibung: { type: 'string', description: 'z.B. „WhatsApp von Berger, 12.11.“' } } } },
+    projekt_id: { type: 'string' }, kontakt_id: { type: 'string' },
+    nachricht: { type: 'object', additionalProperties: false, required: ['kontakt_id', 'empfaenger', 'kanal', 'betreff', 'text'], properties: { kontakt_id: { type: 'string' }, empfaenger: { type: 'string' }, kanal: { type: 'string', enum: ['wa', 'mail', ''] }, betreff: { type: 'string' }, text: { type: 'string' } } },
+    termin: { type: 'object', additionalProperties: false, required: ['titel', 'datum', 'uhrzeit', 'dauer_min', 'notiz', 'kontakt_id', 'erinnerung_min'], properties: { titel: { type: 'string' }, datum: { type: 'string' }, uhrzeit: { type: 'string' }, dauer_min: { type: 'integer' }, notiz: { type: 'string' }, kontakt_id: { type: 'string' }, erinnerung_min: { type: 'integer', description: 'Minuten vorher erinnern, 0 = keine' } } }
+  }
+};
+
+function wissen(daten, budget = 160000) {
+  const pn = Object.fromEntries(daten.projekte.map(p => [p.id, p.name]));
+  const kn = Object.fromEntries(daten.kontakte.map(k => [k.id, k.name]));
+  const zeilen = [];
+  let n = 0;
+  for (const e of (daten.eingang || []).slice().sort((a, b) => b.zeit.localeCompare(a.zeit))) {
+    const z = JSON.stringify({ id: e.id, zeit: e.zeit.slice(0, 16), kanal: e.kanal, richtung: e.richtung === 'aus' ? 'gesendet' : 'eingang', von: kn[e.kontaktId] || e.von || '', projekt: pn[e.projektId] || '', titel: e.vorlage?.titel || '', zusammenfassung: e.vorlage?.zusammenfassung || '', text: (e.text || '').slice(0, 700) });
+    if (n + z.length > budget) break;
+    zeilen.push(z); n += z.length;
+  }
+  const vermerke = daten.projekte.flatMap(p => (p.vermerke || []).map(v => ({ projekt: p.name, art: v.art, text: v.text, zeit: (v.zeit || '').slice(0, 10), quelle: v.quelle || '' })));
+  const aufgaben = (daten.aufgaben || []).map(a => ({ text: a.text, faellig: a.faellig || '', erledigt: !!a.erledigt, projekt: pn[a.projektId] || '' }));
+  return `NACHRICHTEN (neueste zuerst):\n${zeilen.join('\n')}\n\nVERMERKE:\n${JSON.stringify(vermerke)}\n\nAUFGABEN:\n${JSON.stringify(aufgaben)}`;
+}
+
+export async function sprechen(einst, daten, gesagt) {
+  const sys = systemPrompt(einst) + `
+
+Aufgabe jetzt: Der Chef hat per Sprache etwas zu dir gesagt. Entscheide, was er will:
+- frage: Beantworte sie NUR aus den Daten unten (Nachrichten, Vermerke, Aufgaben, Kalender, Kontakte, Projekte). Nenne in quellen jede Nachricht, auf die sich die Antwort stützt. Steht es nicht in den Daten, sag das ehrlich, rate nicht. Namen und Straßen können falsch erkannt sein: suche auch nach ähnlich klingenden.
+- ablage: Er diktiert etwas zum Festhalten (Gesprächsnotiz, Zettel, Entscheidung). antwort: ein Satz, was du festhältst.
+- nachricht: Nur wenn er ausdrücklich verlangt, jemandem zu schreiben. Formuliere die Nachricht in seinem Stil. Kanal WhatsApp, wenn eine Nummer bekannt ist, sonst E-Mail.
+- termin: Nur wenn er ausdrücklich einen Termin oder eine Erinnerung verlangt. Datum aus der KALENDERHILFE. Ohne Dauer 60 Minuten.
+Nicht benötigte Felder leer lassen (leere Strings, 0).`;
+  const text = await anfrage(einst, {
+    system: sys,
+    messages: [{ role: 'user', content: `${kontextText(daten)}\n\n${wissen(daten)}\n\nDER CHEF SAGT:\n"""\n${gesagt}\n"""` }],
+    output_config: { effort: einst.effort || 'low', format: { type: 'json_schema', schema: SPRECH_SCHEMA } }
+  });
+  const r = JSON.parse(text);
+  if (r.art === 'termin') { const v = vorlagePruefen({ termine: [{ ...r.termin, ersetzt_termin_id: '' }] }, daten.termine || []); r.termin = v.termine[0]; r.warnungen = v.warnungen; }
+  if (r.art === 'nachricht') r.warnungen = vorlagePruefen({ entwuerfe: [r.nachricht] }).warnungen;
+  return r;
 }
 
 // Entwurf per Anweisung überarbeiten („Donnerstag lieber um 9“)
