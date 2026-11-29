@@ -3,17 +3,33 @@ const DB_NAME = 'klaudi';
 const DB_VERSION = 2;
 export const SAMMLUNGEN = ['projekte', 'kontakte', 'eingang', 'termine', 'aufgaben', 'einstellungen'];
 
+// Meldet der App, wenn die Datenbank nicht geöffnet werden kann, weil klaudi (alte Version) in einem anderen Tab offen ist
+const melden = zustand => { try { globalThis.dispatchEvent?.(new CustomEvent('klaudi-db', { detail: zustand })); } catch {} };
+export const BLOCKIERT_NACH_MS = 4000;
+
 let dbPromise;
 function oeffnen() {
   if (!dbPromise) {
     dbPromise = new Promise((ok, fehler) => {
       const req = indexedDB.open(DB_NAME, DB_VERSION);
+      // Hängt das Öffnen (z.B. weil onblocked nicht kommt), trotzdem Bescheid geben statt endlos zu warten
+      const uhr = setTimeout(() => melden('blockiert'), BLOCKIERT_NACH_MS);
       req.onupgradeneeded = () => {
         const db = req.result;
         for (const s of [...SAMMLUNGEN, 'warteschlange']) if (!db.objectStoreNames.contains(s)) db.createObjectStore(s, { keyPath: 'id' });
       };
-      req.onsuccess = () => ok(req.result);
-      req.onerror = () => fehler(req.error);
+      // Ein anderer Tab hält noch eine ältere Verbindung offen: weiter warten, die App zeigt einen Hinweis.
+      // Sobald der andere Tab schließt, geht es hier von selbst weiter (onsuccess).
+      req.onblocked = () => melden('blockiert');
+      req.onsuccess = () => {
+        clearTimeout(uhr);
+        const db = req.result;
+        // Eine neuere klaudi-Version will die Datenbank umbauen: Platz machen und neu laden, statt sie zu blockieren
+        db.onversionchange = () => { db.close(); dbPromise = null; melden('neu-laden'); try { location.reload(); } catch {} };
+        melden('frei');
+        ok(db);
+      };
+      req.onerror = () => { clearTimeout(uhr); dbPromise = null; melden('fehler'); fehler(req.error); };
     });
   }
   return dbPromise;

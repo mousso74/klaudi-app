@@ -6,8 +6,20 @@ import { demoDaten } from './demo.js';
 import { vormerken, allesVormerken, anmelden, abgleichen, nehmen, lokalBehalten } from './sync.js';
 import { SERVER } from './config.js';
 
-const APP_VERSION = '1.4.0';
+const APP_VERSION = '1.4.1';
 const $ = s => document.querySelector(s);
+
+// Datenbank blockiert (klaudi in einem anderen Tab/Fenster noch offen): deutlicher Hinweis statt stillem Hängen
+addEventListener('klaudi-db', ev => {
+  let h = document.getElementById('db-hinweis');
+  if (ev.detail === 'blockiert') {
+    if (!h) { h = document.createElement('div'); h.id = 'db-hinweis'; h.setAttribute('role', 'alert'); document.body.appendChild(h); }
+    h.innerHTML = '<b>klaudi ist noch in einem anderen Tab oder Fenster offen.</b><br>Bitte alle anderen klaudi-Tabs schließen (auch die App auf dem Home-Bildschirm). Danach geht es hier von selbst weiter.';
+  } else if (ev.detail === 'fehler') {
+    if (!h) { h = document.createElement('div'); h.id = 'db-hinweis'; h.setAttribute('role', 'alert'); document.body.appendChild(h); }
+    h.innerHTML = '<b>Der Speicher von klaudi lässt sich nicht öffnen.</b><br>Bitte die Seite neu laden. Im privaten Modus funktioniert klaudi nicht.';
+  } else h?.remove();
+});
 const inhalt = $('#inhalt');
 
 // ---------- Zustand ----------
