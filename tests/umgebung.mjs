@@ -28,15 +28,17 @@ export async function attrappe() {
       const inhalt = a.claudeAntwort ? a.claudeAntwort(b) : { ok: true };
       return send(200, { id: 'msg_test', type: 'message', role: 'assistant', model: b.model, stop_reason: 'end_turn', content: [{ type: 'text', text: typeof inhalt === 'string' ? inhalt : JSON.stringify(inhalt) }], usage: { input_tokens: 1, output_tokens: 1 } });
     }
-    if (req.url.startsWith('/api/v1/')) { // Unipile
+    if (req.url.startsWith('/v2/')) { // Unipile API v2
       a.unipile.push({ url: req.url, method: req.method, headers: req.headers, body });
       if (req.headers['x-api-key'] !== 'unipile-key') return send(401, { title: 'Unauthorized' });
-      if (req.url === '/api/v1/webhooks' && req.method === 'GET') return send(200, { object: 'WebhookList', items: a.upHooks });
-      if (req.url === '/api/v1/webhooks' && req.method === 'POST') { a.upHooks.push(JSON.parse(body)); return send(201, { object: 'WebhookCreated', webhook_id: 'wh' + a.upHooks.length }); }
-      if (/\/attachments\/att_audio$/.test(req.url)) return send(200, crypto.randomBytes(40 * 1024), 'audio/ogg');
-      if (/\/attachments\/att_img$/.test(req.url)) return send(200, crypto.randomBytes(20 * 1024), 'image/jpeg');
-      if (/^\/api\/v1\/chats\/[^/]+\/messages$/.test(req.url)) return send(201, { object: 'MessageSent', message_id: 'um1' });
-      if (req.url === '/api/v1/chats' && req.method === 'POST') return send(201, { object: 'ChatStarted', chat_id: 'chat_neu', message_id: 'um2' });
+      const u = req.url.replace(/\/$/, '');
+      if (u === '/v2/webhooks/endpoints' && req.method === 'GET') return send(200, { object: 'WebhookEndpointList', items: a.upHooks.map(({ secret, ...h }) => h) });
+      if (u === '/v2/webhooks/endpoints' && req.method === 'POST') { const h = { object: 'WebhookEndpoint', id: 'we_' + (a.upHooks.length + 1), secret: 'whsec-test-geheim', enabled: true, ...JSON.parse(body) }; a.upHooks.push(h); return send(200, h); }
+      if (/\/attachments\/att_audio$/.test(u)) return send(200, crypto.randomBytes(40 * 1024), 'audio/ogg');
+      if (/\/attachments\/att_img$/.test(u)) return send(200, crypto.randomBytes(20 * 1024), 'image/jpeg');
+      if (/^\/v2\/acc_[^/]+\/users\/[^/]+$/.test(u)) return send(200, { object: 'User', id: decodeURIComponent(u.split('/').pop()), display_name: 'Lid Nutzer', public_identifier: '+49 151 2345678' });
+      if (/^\/v2\/acc_[^/]+\/chats\/[^/]+\/messages\/send$/.test(u)) return send(200, { object: 'MessageSent', message_id: 'um1' });
+      if (/^\/v2\/acc_[^/]+\/chats\/send$/.test(u)) return send(200, { object: 'ChatStarted', chat_id: 'chat_neu', message_id: ['um2'] });
       return send(404, { title: 'unbekannt' });
     }
     if (req.url.startsWith('/2010-04-01/')) { // Twilio-Aufnahme

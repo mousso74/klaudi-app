@@ -46,10 +46,12 @@ Grenzen: Eine Nummer der WhatsApp-Business-App braucht den Coexistence-Modus. Fr
 
 Unipile verbindet ein bestehendes WhatsApp-Konto per QR-Code wie WhatsApp Web (verknüpftes Gerät). Das ist inoffiziell: Ein Sperrrisiko für die Nummer ist nicht auszuschließen, zuerst mit einer Testnummer probieren. Kosten: 7 Tage kostenlos, danach mindestens 49 € im Monat (bis 10 Konten).
 
-1. Konto auf unipile.com anlegen, im Dashboard WhatsApp verbinden (QR-Code mit dem Handy scannen).
-2. Im Dashboard ablesen: DSN (z.B. `api1.unipile.com:13111`), Access Token, Account-ID des WhatsApp-Kontos.
-3. Als GitHub-Secrets eintragen: `UNIPILE_DSN`, `UNIPILE_KEY`, `UNIPILE_ACCOUNT_ID`. Workflow „Server einrichten und aktualisieren“ starten.
-4. In der App: ••• → Einstellungen → „WhatsApp über Unipile empfangen“. Der Server meldet seinen Webhook selbst bei Unipile an.
+klaudi nutzt die Unipile-API v2 (`https://api.unipile.com/v2`, Dashboard dashboardv2.unipile.com).
+
+1. Konto auf dashboardv2.unipile.com anlegen, WhatsApp verbinden (QR-Code mit dem Handy scannen), Status „Operational“.
+2. Im Dashboard einen API-Key anlegen (gleiche Application wie das WhatsApp-Konto) und die Account-ID ablesen (`acc_…`).
+3. Als GitHub-Secrets eintragen: `UNIPILE_KEY` (API-Key) und `UNIPILE_ACCOUNT_ID` (`acc_…`). `UNIPILE_DSN` nicht nötig. Workflow „Server einrichten und aktualisieren“ starten.
+4. In der App: ••• → Einstellungen → „WhatsApp über Unipile empfangen“. Der Server legt den Webhook-Endpunkt (Ereignis `message.new`) selbst bei Unipile an und prüft jede Zustellung über die Signatur `unipile-signature`. Keinen zweiten Webhook im Dashboard anlegen.
 
 Sind Unipile-Secrets gesetzt, gehen Antworten über Unipile raus (im bestehenden Chat), sonst über die Cloud API.
 

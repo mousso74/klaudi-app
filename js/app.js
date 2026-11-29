@@ -6,7 +6,7 @@ import { demoDaten } from './demo.js';
 import { vormerken, allesVormerken, anmelden, abgleichen, nehmen, lokalBehalten } from './sync.js';
 import { SERVER } from './config.js';
 
-const APP_VERSION = '1.5.0';
+const APP_VERSION = '1.5.1';
 const $ = s => document.querySelector(s);
 
 // Datenbank blockiert (klaudi in einem anderen Tab/Fenster noch offen): deutlicher Hinweis statt stillem Hängen
@@ -988,7 +988,7 @@ function geraetName() {
 }
 
 // ---------- Abgleich mit dem Server ----------
-let syncTimer, syncLaeuft = false, syncNochmal = false;
+let syncTimer, syncLauf = null, syncNochmal = false;
 function planeSync() { clearTimeout(syncTimer); syncTimer = setTimeout(() => synchronisieren(), 1500); }
 async function anwenden(a) {
   if (a.s === 'einstellungen') {
@@ -1006,19 +1006,26 @@ async function anwenden(a) {
 }
 async function synchronisieren(laut = false) {
   if (!verbunden()) return;
-  if (syncLaeuft) { syncNochmal = true; return; }
-  syncLaeuft = true;
-  try {
-    const r = await abgleichen(S.einst, anwenden);
-    S.einst = await einstellungenSpeichern({ ...S.einst, letzterSync: r.stand, syncDb: r.db, syncZeit: Date.now() });
-    if (r.empfangen && $('#blatt').hidden) render(); else if (r.empfangen) { zeichneZahl(); }
-    if (laut) toast(r.empfangen || r.hochgeladen ? `Abgeglichen (${r.hochgeladen} hoch, ${r.empfangen} runter).` : 'Alles aktuell.');
-    if (kiBereit()) neueNachrichtenEinordnen().catch(() => {});
-  } catch (err) {
-    if (err.abgemeldet) { S.einst = await einstellungenSpeichern({ ...S.einst, token: '' }); anmeldeBlatt(); }
-    else if (laut) toast(err.message, 4000);
+  if (syncLauf) {
+    // Läuft schon ein Abgleich: still → danach einmal nachholen; sichtbar (Knopf, Anmeldung) → abwarten und dann selbst abgleichen,
+    // damit der Aufrufer wirklich mit dem neuen Stand weitermacht
+    if (!laut) { syncNochmal = true; return syncLauf; }
+    await syncLauf.catch(() => {});
+    return synchronisieren(true);
   }
-  syncLaeuft = false;
+  syncLauf = (async () => {
+    try {
+      const r = await abgleichen(S.einst, anwenden);
+      S.einst = await einstellungenSpeichern({ ...S.einst, letzterSync: r.stand, syncDb: r.db, syncZeit: Date.now() });
+      if (r.empfangen && $('#blatt').hidden) render(); else if (r.empfangen) { zeichneZahl(); }
+      if (laut) toast(r.empfangen || r.hochgeladen ? `Abgeglichen (${r.hochgeladen} hoch, ${r.empfangen} runter).` : 'Alles aktuell.');
+      if (kiBereit()) neueNachrichtenEinordnen().catch(() => {});
+    } catch (err) {
+      if (err.abgemeldet) { S.einst = await einstellungenSpeichern({ ...S.einst, token: '' }); anmeldeBlatt(); }
+      else if (laut) toast(err.message, 4000);
+    }
+  })();
+  try { await syncLauf; } finally { syncLauf = null; }
   if (syncNochmal) { syncNochmal = false; planeSync(); }
 }
 setInterval(() => { if (document.visibilityState === 'visible') synchronisieren(); }, 30000);

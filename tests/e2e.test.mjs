@@ -43,9 +43,12 @@ const sichtbar = (p, sel, timeout = 8000) => p.locator(sel).first().waitFor({ st
 const text = (p, t, timeout = 8000) => p.getByText(t, { exact: false }).first().waitFor({ state: 'visible', timeout });
 const weg = (p, t, timeout = 8000) => p.waitForFunction(x => !document.querySelector('#inhalt').innerText.includes(x), t, { timeout });
 async function abgleichen(p) {
+  // Die Meldung kann sofort von der nächsten überschrieben werden („1 neue Nachricht.“), daher jede Änderung mitschreiben
+  await p.evaluate(() => { window.__sync = false; const t = document.querySelector('#toast'); window.__syncBeob?.disconnect();
+    window.__syncBeob = new MutationObserver(() => { if (/Abgeglichen|Alles aktuell/.test(t.textContent)) window.__sync = true; }); window.__syncBeob.observe(t, { childList: true, characterData: true, subtree: true, attributes: true }); });
   await p.click('#f-mehr');
   await p.click('#blatt [data-m="sync"]');
-  await p.waitForFunction(() => /Abgeglichen|Alles aktuell/.test(document.querySelector('#toast').textContent) && !document.querySelector('#toast').hidden, null, { timeout: 10000 });
+  await p.waitForFunction(() => window.__sync, null, { timeout: 10000 });
   await p.waitForTimeout(300);
 }
 async function anmelden(p, passwort = PASSWORT) {

@@ -4,10 +4,12 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { worker, attrappe, PASSWORT, ANTHROPIC_KEY } from './umgebung.mjs';
 
+const signiert = (body, geheim = 'whsec-test-geheim', t = Math.floor(Date.now() / 1000)) => `t=${t},v0=` + crypto.createHmac('sha256', geheim).update(`${t}.${body}`).digest('hex');
+
 let W, A;
 before(async () => {
   A = await attrappe();
-  W = await worker({ APP_PASSWORT: PASSWORT, ANTHROPIC_API_KEY: ANTHROPIC_KEY, STT_URL: A.url + '/stt', UNIPILE_DSN: A.url, UNIPILE_KEY: 'unipile-key', UNIPILE_ACCOUNT_ID: 'acc1',
+  W = await worker({ APP_PASSWORT: PASSWORT, ANTHROPIC_API_KEY: ANTHROPIC_KEY, STT_URL: A.url + '/stt', UNIPILE_DSN: A.url + '/v2', UNIPILE_KEY: 'unipile-key', UNIPILE_ACCOUNT_ID: 'acc_01test',
     TWILIO_SID: 'AC123', TWILIO_TOKEN: 'twilio-token', TWILIO_API: A.url + '/2010-04-01/' });
 });
 after(async () => { await W?.stop(); await A?.stop(); });
@@ -32,53 +34,66 @@ test('Status meldet Unipile und Twilio', async () => {
   assert.equal((await json('/api/login', { body: { passwort: PASSWORT } })).d.whatsapp, true);
 });
 
-test('Unipile: Webhook wird angemeldet, Nachrichten mit Foto und Sprachnachricht landen im Eingang', async () => {
+test('Unipile v2: Webhook-Endpunkt wird angelegt, signierte Nachrichten mit Foto und Sprachnachricht landen im Eingang', async () => {
   const t = await login();
   assert.equal((await json('/api/unipile')).status, 401);
   let r = await json('/api/unipile', { token: t, body: {} });
-  assert.equal(r.status, 200); assert.equal(r.d.neu, true);
+  assert.equal(r.status, 200, JSON.stringify(r.d)); assert.equal(r.d.neu, true);
   assert.equal(A.upHooks.length, 1);
   const hook = A.upHooks[0];
-  assert.equal(hook.source, 'messaging'); assert.deepEqual(hook.events, ['message_received']);
-  assert.match(hook.request_url, /\/unipile\/[0-9a-f]{48}$/);
-  // zweites Mal: kein doppelter Webhook
+  assert.deepEqual(hook.trigger_events, ['message.new']); assert.deepEqual(hook.account_ids, ['acc_01test']);
+  assert.match(hook.url, /\/unipile\/[0-9a-f]{48}$/);
+  assert.ok(A.unipile.some(x => x.method === 'POST' && x.url === '/v2/webhooks/endpoints/'));
+  // zweites Mal: kein doppelter Endpunkt
   r = await json('/api/unipile', { token: t, body: {} });
   assert.equal(r.d.neu, false); assert.equal(A.upHooks.length, 1);
-  const pfad = new URL(hook.request_url).pathname;
-  const nachricht = (o = {}) => ({ event: 'message_received', account_id: 'acc1', account_type: 'WHATSAPP', account_info: { type: 'WHATSAPP', user_id: '491799999999@s.whatsapp.net' },
-    chat_id: 'chat1', timestamp: new Date().toISOString(), message_id: 'msg1', message: 'Fliesen sind da', sender: { attendee_name: 'Erika', attendee_provider_id: '491701234567@s.whatsapp.net' },
-    attendees: [{}, {}], attachments: [], ...o });
+  const pfad = new URL(hook.url).pathname;
+  const ereignis = (m = {}, o = {}) => ({ id: 'evt_1', created_at: new Date().toISOString(), account_id: 'acc_01test', account_provider: 'WHATSAPP', type: 'message.new',
+    payload: { object: 'Message', id: 'msg1', chat_id: '491701234567@s.whatsapp.net', sender_id: '491701234567@s.whatsapp.net', text: 'Fliesen sind da', timestamp: new Date().toISOString(),
+      is_sender: false, is_event: false, is_hidden: false, attachments: [], provider: 'whatsapp', ...m }, ...o });
   const n = A.stt.length;
-  const senden = b => fetch(W.url + pfad, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) });
-  assert.equal((await senden(nachricht({ attachments: [{ id: 'att_img', type: 'img', mimetype: 'image/jpeg' }] }))).status, 200);
-  assert.equal((await senden(nachricht({ message_id: 'msg2', message: '', attachments: [{ id: 'att_audio', type: 'audio', mimetype: 'audio/ogg' }] }))).status, 200);
-  // eigene Nachricht vom Handy, fremdes Konto, doppelte Zustellung: nichts Neues
-  await senden(nachricht({ message_id: 'msg3', sender: { attendee_provider_id: '491799999999@s.whatsapp.net' } }));
-  await senden(nachricht({ message_id: 'msg4', account_id: 'fremd' }));
-  await senden(nachricht());
-  // falscher Schlüssel
+  const senden = (b, sig) => { const roh = JSON.stringify(b); return fetch(W.url + pfad, { method: 'POST', headers: { 'Content-Type': 'application/json', 'unipile-signature': sig ?? signiert(roh) }, body: roh }); };
+  assert.equal((await senden(ereignis({ attachments: [{ object: 'Attachment', id: 'att_img', type: 'img', mimetype: 'image/jpeg', is_unavailable: false }] }))).status, 200);
+  // Sprachnachricht mit Inhalt direkt im Ereignis (content), ohne Nachladen
+  assert.equal((await senden(ereignis({ id: 'msg2', text: '', attachments: [{ object: 'Attachment', id: 'att_x', type: 'audio', voice_note: true, mimetype: 'audio/ogg', content: Buffer.from('OggS-test').toString('base64') }] }))).status, 200);
+  // Absender nur mit @lid-ID: Nummer und Name werden nachgeschlagen
+  assert.equal((await senden(ereignis({ id: 'msg5', sender_id: '12345@lid', chat_id: '12345@lid', text: 'Hallo' }))).status, 200);
+  // eigene Nachricht, fremdes Konto, anderes Ereignis, doppelte Zustellung: nichts Neues
+  await senden(ereignis({ id: 'msg3', is_sender: true }));
+  await senden(ereignis({ id: 'msg4' }, { account_id: 'acc_fremd' }));
+  await senden(ereignis({ id: 'msg6' }, { type: 'message.update' }));
+  await senden(ereignis());
+  // falsche oder alte Signatur, falscher Schlüssel im Pfad
+  assert.equal((await senden(ereignis({ id: 'msg7' }), 't=1,v0=abc')).status, 401);
+  const roh = JSON.stringify(ereignis({ id: 'msg8' }));
+  assert.equal((await fetch(W.url + pfad, { method: 'POST', headers: { 'unipile-signature': signiert(roh, 'whsec-test-geheim', Math.floor(Date.now() / 1000) - 3600) }, body: roh })).status, 401);
   assert.equal((await fetch(W.url + '/unipile/' + 'c'.repeat(48), { method: 'POST', body: '{}' })).status, 404);
   const e1 = await eingang(t, 'up_msg1');
-  assert.equal(e1.kanal, 'wa'); assert.equal(e1.tel, '+491701234567'); assert.equal(e1.von, 'Erika'); assert.equal(e1.unipileChat, 'chat1'); assert.equal(e1.roh, true);
+  assert.equal(e1.kanal, 'wa'); assert.equal(e1.tel, '+491701234567'); assert.equal(e1.unipileChat, '491701234567@s.whatsapp.net'); assert.equal(e1.roh, true);
   assert.equal(e1.text, 'Fliesen sind da'); assert.equal(e1.fotos.length, 1); assert.match(e1.fotos[0], /^data:image\/jpeg;base64,/);
+  assert.ok(A.unipile.some(x => x.url === '/v2/acc_01test/chats/491701234567%40s.whatsapp.net/messages/msg1/attachments/att_img'));
   const e2 = await eingang(t, 'up_msg2');
   assert.equal(e2.text, '[Sprachnachricht] Hallo, hier ist Berger, bitte zurückrufen.'); assert.equal(e2.sprachnachricht, true);
+  assert.ok(!A.unipile.some(x => x.url.includes('att_x')), 'Inhalt kam schon mit');
+  const e5 = await eingang(t, 'up_msg5');
+  assert.equal(e5.tel, '+491512345678'); assert.equal(e5.von, 'Lid Nutzer'); assert.equal(e5.unipileChat, '12345@lid');
   assert.equal(A.stt.length, n + 1);
-  assert.equal(await eingang(t, 'up_msg3'), undefined); assert.equal(await eingang(t, 'up_msg4'), undefined);
+  for (const x of ['up_msg3', 'up_msg4', 'up_msg6', 'up_msg7', 'up_msg8']) assert.equal(await eingang(t, x), undefined, x);
   assert.ok(A.unipile.every(x => x.headers['x-api-key'] === 'unipile-key'));
 });
 
-test('Unipile: Antwort im bestehenden Chat, neue Nummer startet neuen Chat', async () => {
+test('Unipile v2: Antwort im bestehenden Chat, neue Nummer startet neuen Chat', async () => {
   const t = await login();
   const vorher = A.unipile.length;
-  let r = await json('/api/senden', { token: t, body: { an: '+49 170 1234567', text: 'Danke, passt.', chat: 'chat1' } });
-  assert.equal(r.status, 200); assert.equal(r.d.chat, 'chat1');
+  let r = await json('/api/senden', { token: t, body: { an: '+49 170 1234567', text: 'Danke, passt.', chat: '491701234567@s.whatsapp.net' } });
+  assert.equal(r.status, 200, JSON.stringify(r.d)); assert.equal(r.d.chat, '491701234567@s.whatsapp.net'); assert.equal(r.d.id, 'um1');
   let x = A.unipile.slice(vorher).find(z => z.method === 'POST');
-  assert.equal(x.url, '/api/v1/chats/chat1/messages'); assert.match(x.body, /Danke, passt\./);
+  assert.equal(x.url, '/v2/acc_01test/chats/491701234567%40s.whatsapp.net/messages/send');
+  assert.deepEqual(JSON.parse(x.body), { text: 'Danke, passt.' }); assert.match(x.headers['content-type'], /json/);
   r = await json('/api/senden', { token: t, body: { an: '0171 7654321', text: 'Guten Tag' } });
-  assert.equal(r.status, 200); assert.equal(r.d.chat, 'chat_neu');
+  assert.equal(r.status, 200); assert.equal(r.d.chat, 'chat_neu'); assert.equal(r.d.id, 'um2');
   x = A.unipile.at(-1);
-  assert.equal(x.url, '/api/v1/chats'); assert.match(x.body, /491717654321@s\.whatsapp\.net/); assert.match(x.body, /acc1/); assert.match(x.body, /Guten Tag/);
+  assert.equal(x.url, '/v2/acc_01test/chats/send'); assert.deepEqual(JSON.parse(x.body), { users_ids: '491717654321@s.whatsapp.net', text: 'Guten Tag' });
 });
 
 test('Twilio-Mailbox: Ansage mit Aufnahme, Aufnahme wird geladen und abgeschrieben, falsche Signatur abgelehnt', async () => {
