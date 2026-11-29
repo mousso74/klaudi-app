@@ -249,14 +249,16 @@ test('Gmail-Eingang: Skript mit geheimem Link, Mails und Mailbox-Aufnahmen lande
   const mail = { id: '18c0abc', von: 'Erika Elektro', email: 'Erika@Example.com', cc: 'chef@example.com', betreff: 'Abnahme Elektro', text: 'Hallo, Abnahme Freitag?', zeit: new Date().toISOString(),
     anhaenge: [{ name: 'foto.jpg', mime: 'image/jpeg', daten: Buffer.from('bild').toString('base64') }, { name: 'rechnung.pdf', mime: 'application/pdf', daten: 'AAAA' }] };
   const n = A.stt.length;
-  const box = { id: '18c0def', von: 'sipgate', email: 'voicemail@sipgate.de', betreff: 'Neue Sprachnachricht von 0170 7654321', text: 'Sie haben eine neue Nachricht.', zeit: new Date().toISOString(),
-    anhaenge: [{ name: 'voicemail.wav', mime: 'audio/x-wav', daten: Buffer.from('RIFF....WAVE').toString('base64') }] };
-  let r = await fetch(W.url + pfad, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nachrichten: [mail, box] }) });
-  assert.equal(r.status, 200); assert.equal((await r.json()).neu, 2);
+  // FRITZ!Box-Anrufbeantworter: WAV-Anhang, eigene Nummer hinter „für“ darf nicht als Anrufer gelten
+  const box = { id: '18c0def', von: 'FRITZ!Box', email: 'box@example.com', betreff: 'Nachricht von Max Muster (0170 7654321) für 089 123456', text: 'Neue Nachricht auf Anrufbeantworter 1.', zeit: new Date().toISOString(),
+    anhaenge: [{ name: 'Sprachnachricht.wav', mime: 'application/octet-stream', daten: Buffer.from('RIFF....WAVE').toString('base64') }] };
+  const unbekannt = { ...box, id: '18c0ghi', betreff: 'Nachricht von Unbekannt für 089 123456' };
+  let r = await fetch(W.url + pfad, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nachrichten: [mail, box, unbekannt] }) });
+  assert.equal(r.status, 200); assert.equal((await r.json()).neu, 3);
   // doppelt geschickt (Skript läuft überlappend): nichts Neues
   r = await fetch(W.url + pfad, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nachrichten: [mail] }) });
   assert.equal((await r.json()).neu, 0);
-  assert.equal(A.stt.length, n + 1, 'nur die Mailbox-Aufnahme wird abgeschrieben');
+  assert.equal(A.stt.length, n + 2, 'nur die Mailbox-Aufnahmen werden abgeschrieben');
   const ae = (await json('/api/sync?seit=' + stand, { token: t })).d.aenderungen;
   const m = ae.find(z => z.id === 'gm_18c0abc').obj;
   assert.equal(m.kanal, 'mail'); assert.equal(m.email, 'erika@example.com'); assert.equal(m.roh, true); assert.equal(m.status, 'neu');
@@ -266,6 +268,8 @@ test('Gmail-Eingang: Skript mit geheimem Link, Mails und Mailbox-Aufnahmen lande
   const b = ae.find(z => z.id === 'gm_18c0def').obj;
   assert.equal(b.kanal, 'tel'); assert.equal(b.tel, '+491707654321'); assert.equal(b.von, '+491707654321');
   assert.equal(b.text, '[Mailbox] Hallo, hier ist Berger, bitte zurückrufen.');
+  const u = ae.find(z => z.id === 'gm_18c0ghi').obj;
+  assert.equal(u.tel, ''); assert.equal(u.von, 'Mailbox'); assert.equal(u.kanal, 'tel');
   // falscher Schlüssel; neuer Link macht alten ungültig
   assert.equal((await fetch(W.url + '/eingang/mail/' + 'b'.repeat(48), { method: 'POST', body: '{}' })).status, 404);
   await json('/api/mailskript', { token: t, body: { neu: true } });

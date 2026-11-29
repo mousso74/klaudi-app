@@ -325,6 +325,15 @@ async function abschreiben(env, bytes) {
 
 // ---------- Gmail: eine Mail als Eingang ablegen; Mailbox-Aufnahmen (Audio-Anhang) werden abgeschrieben ----------
 const TEL_RE = /(?:\+|00)?\d[\d\s/()-]{6,}\d/;
+// Anrufernummer aus Mailbox-Mails (FRITZ!Box, sipgate u.a.): nur die Nummer hinter „von“ oder „Anrufer“,
+// nie die eigene Nummer hinter „für“/„auf“/„an“. Unbekannte Anrufer ergeben ''.
+export function anrufer(s) {
+  const m = String(s || '').match(/(?:\bvon|\banrufer(?:nummer)?\s*:?|\bcaller\s*:?)\s+([^\n]*)/i);
+  if (!m) return '';
+  const teil = m[1].split(/\s(?:für|fuer|auf|an|to|on)\s/i)[0];
+  const nr = (teil.match(TEL_RE) || [''])[0].replace(/[^\d+]/g, '');
+  return nr.replace(/\D/g, '').length >= 6 ? nr : '';
+}
 async function mailAblegen(env, n) {
   if (!n?.id) return false;
   const id = 'gm_' + String(n.id).replace(/[^\w-]/g, '').slice(0, 60);
@@ -340,7 +349,7 @@ async function mailAblegen(env, n) {
     // Mailbox (z.B. sipgate-Voicemail per Mail): Anrufernummer aus Betreff oder Text, Aufnahme abschreiben
     const bytes = Uint8Array.from(atob(audio.daten), c => c.charCodeAt(0));
     const abgeschrieben = await abschreiben(env, bytes).catch(() => '');
-    const nr = (betreff.match(TEL_RE) || text.match(TEL_RE) || [''])[0].replace(/[^\d+]/g, '');
+    const nr = anrufer(betreff) || anrufer(text);
     e.kanal = 'tel';
     e.tel = nr ? '+' + nummer(nr) : '';
     e.von = e.tel || 'Mailbox';
