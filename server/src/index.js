@@ -8,6 +8,8 @@
 //   APP_PASSWORT       Passwort für die Anmeldung in der App
 //   ANTHROPIC_API_KEY  Anthropic-Schlüssel
 //   optional für WhatsApp: WA_TOKEN, WA_PHONE_ID, APP_SECRET, VERIFY_TOKEN
+//   optional WhatsApp über Unipile: UNIPILE_DSN (z.B. api1.unipile.com:13111), UNIPILE_KEY, UNIPILE_ACCOUNT_ID
+//   optional Mailbox über Twilio: TWILIO_SID, TWILIO_TOKEN
 // Variablen (wrangler.toml): GRAPH_VERSION, APP_ORIGIN. Bindung: DB (D1)
 // Nur für Tests: ANTHROPIC_URL, GRAPH_URL (Ziel-Adressen), LANGSAM=0
 
@@ -95,6 +97,39 @@ export default {
       return json({ ok: true, neu });
     }
 
+    // ---------- WhatsApp über Unipile: Webhook (geheimer Schlüssel im Pfad) ----------
+    const up = url.pathname.match(/^\/unipile\/([0-9a-f]{32,64})$/);
+    if (up && req.method === 'POST') {
+      const k = (await env.DB.prepare(`SELECT v FROM meta WHERE k = 'unipile'`).first())?.v;
+      if (!k || !gleich(up[1], k) || !env.UNIPILE_KEY) return new Response('Nicht gefunden', { status: 404 });
+      const d = await req.json().catch(() => ({}));
+      if (d.event === 'message_received' && (!env.UNIPILE_ACCOUNT_ID || d.account_id === env.UNIPILE_ACCOUNT_ID)) await unipileAblegen(env, d);
+      return new Response('ok');
+    }
+
+    // ---------- Mailbox über Twilio: Anruf annehmen, Ansage, Aufnahme ----------
+    if (url.pathname.startsWith('/twilio/') && req.method === 'POST') {
+      if (!env.TWILIO_SID || !env.TWILIO_TOKEN) return new Response('Nicht eingerichtet', { status: 404 });
+      const roh = await req.text();
+      const p = Object.fromEntries(new URLSearchParams(roh));
+      if (!(await twilioSignaturOk(req.url, p, req.headers.get('x-twilio-signature'), env.TWILIO_TOKEN))) return new Response('Signatur ungültig', { status: 403 });
+      if (p.AccountSid && p.AccountSid !== env.TWILIO_SID) return new Response('Falsches Konto', { status: 403 });
+      const xml = t => new Response('<?xml version="1.0" encoding="UTF-8"?>' + t, { headers: { 'Content-Type': 'text/xml' } });
+      if (url.pathname === '/twilio/anruf') {
+        const profil = (await lesen(env, 'einstellungen', 'profil'))?.obj || {};
+        const ansage = profil.mailboxAnsage || `Guten Tag, Sie sind mit der Mailbox${profil.name ? ' von ' + profil.name : ''} verbunden. Bitte sprechen Sie nach dem Signalton. Ich melde mich zurück.`;
+        const von = p.From || '';
+        const ziel = `${url.origin}/twilio/aufnahme?von=${encodeURIComponent(von)}`;
+        return xml(`<Response><Say language="de-DE">${xmlText(ansage)}</Say><Record maxLength="180" timeout="6" playBeep="true" trim="trim-silence" recordingStatusCallback="${xmlText(ziel)}" recordingStatusCallbackEvent="completed" action="${xmlText(url.origin + '/twilio/ende')}"/></Response>`);
+      }
+      if (url.pathname === '/twilio/ende') return xml('<Response><Hangup/></Response>');
+      if (url.pathname === '/twilio/aufnahme') {
+        if (p.RecordingStatus === 'completed' && p.RecordingUrl) await twilioAblegen(env, p, url.searchParams.get('von') || '');
+        return new Response('ok');
+      }
+      return new Response('Unbekannt', { status: 404 });
+    }
+
     // ---------- Anmeldung ----------
     if (url.pathname === '/api/login' && req.method === 'POST') {
       if (!env.APP_PASSWORT) return json({ fehler: 'Auf dem Server ist kein Passwort hinterlegt.' }, 500);
@@ -113,7 +148,7 @@ export default {
       const token = zufall(32);
       await env.DB.prepare('INSERT INTO sitzungen (h, geraet, seit, bis) VALUES (?, ?, ?, ?)')
         .bind(await hash(token), String(geraet || '').slice(0, 80), jetzt, jetzt + SITZUNG_TAGE * TAG).run();
-      return json({ token, claude: !!env.ANTHROPIC_API_KEY, whatsapp: !!(env.WA_TOKEN && env.WA_PHONE_ID) });
+      return json({ token, claude: !!env.ANTHROPIC_API_KEY, whatsapp: waDa(env) });
     }
 
     // Ab hier nur mit gültiger Sitzung
@@ -191,10 +226,20 @@ export default {
 
     // ---------- WhatsApp senden ----------
     if (url.pathname === '/api/senden' && req.method === 'POST') {
-      if (!env.WA_TOKEN || !env.WA_PHONE_ID) return json({ fehler: 'WhatsApp ist auf dem Server noch nicht eingerichtet.' }, 501);
-      const { an, text } = await req.json().catch(() => ({}));
+      const { an, text, chat } = await req.json().catch(() => ({}));
       const to = nummer(an);
-      if (!to || !text) return json({ fehler: 'Empfänger oder Text fehlt' }, 400);
+      if ((!to && !chat) || !text) return json({ fehler: 'Empfänger oder Text fehlt' }, 400);
+      if (env.UNIPILE_KEY) {
+        // Antwort im bestehenden Chat, sonst neuen Chat mit der Nummer beginnen
+        const f = new FormData(); f.append('text', text);
+        let r;
+        if (chat) r = await unipile(env, `/api/v1/chats/${encodeURIComponent(chat)}/messages`, { method: 'POST', body: f });
+        else { f.append('account_id', env.UNIPILE_ACCOUNT_ID || ''); f.append('attendees_ids', to + '@s.whatsapp.net'); r = await unipile(env, '/api/v1/chats', { method: 'POST', body: f }); }
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) return json({ fehler: d.detail || d.title || d.message || 'Senden über Unipile fehlgeschlagen' }, 502);
+        return json({ ok: true, id: d.message_id || d.chat_id || '', chat: d.chat_id || chat || '' });
+      }
+      if (!env.WA_TOKEN || !env.WA_PHONE_ID) return json({ fehler: 'WhatsApp ist auf dem Server noch nicht eingerichtet.' }, 501);
       const r = await fetch(`${env.GRAPH_URL || 'https://graph.facebook.com'}/${env.GRAPH_VERSION || 'v23.0'}/${env.WA_PHONE_ID}/messages`, {
         method: 'POST',
         headers: { Authorization: 'Bearer ' + env.WA_TOKEN, 'Content-Type': 'application/json' },
@@ -226,7 +271,22 @@ export default {
       return json({ skript: mailSkript(`${url.origin}/eingang/mail/${k}`) });
     }
 
-    if (url.pathname === '/api/status') return json({ ok: true, version: 5, claude: !!env.ANTHROPIC_API_KEY, abschreiben: !!(env.AI || env.STT_URL), whatsapp: !!(env.WA_TOKEN && env.WA_PHONE_ID) });
+    // ---------- Unipile einrichten: Webhook bei Unipile anmelden ----------
+    if (url.pathname === '/api/unipile' && req.method === 'POST') {
+      if (!env.UNIPILE_KEY || !env.UNIPILE_DSN) return json({ fehler: 'Unipile ist auf dem Server noch nicht eingerichtet (UNIPILE_DSN, UNIPILE_KEY).' }, 501);
+      await env.DB.prepare(`INSERT OR IGNORE INTO meta (k, v) VALUES ('unipile', ?)`).bind(zufall(24)).run();
+      const k = (await env.DB.prepare(`SELECT v FROM meta WHERE k = 'unipile'`).first()).v;
+      const ziel = `${url.origin}/unipile/${k}`;
+      const liste = await unipile(env, '/api/v1/webhooks').then(r => r.json()).catch(() => ({}));
+      const da = (liste.items || []).find(w => w.request_url === ziel);
+      if (!da) {
+        const r = await unipile(env, '/api/v1/webhooks', { method: 'POST', body: JSON.stringify({ request_url: ziel, name: 'klaudi', source: 'messaging', format: 'json', events: ['message_received'] }) });
+        if (!r.ok) return json({ fehler: 'Unipile lehnt den Webhook ab: ' + (await r.text()).slice(0, 300) }, 502);
+      }
+      return json({ ok: true, neu: !da });
+    }
+
+    if (url.pathname === '/api/status') return json({ ok: true, version: 5, claude: !!env.ANTHROPIC_API_KEY, abschreiben: !!(env.AI || env.STT_URL), whatsapp: waDa(env), unipile: !!env.UNIPILE_KEY, twilio: !!(env.TWILIO_SID && env.TWILIO_TOKEN) });
 
     return json({ fehler: 'Unbekannter Pfad' }, 404);
   }
@@ -394,6 +454,65 @@ function abholen() {
   props.setProperty('seit', String(jetzt));
 }
 `;
+}
+
+// ---------- Unipile (WhatsApp über verknüpftes Gerät) ----------
+const waDa = env => !!((env.WA_TOKEN && env.WA_PHONE_ID) || (env.UNIPILE_KEY && env.UNIPILE_DSN));
+function unipile(env, pfad, opt = {}) {
+  const basis = /^https?:\/\//.test(env.UNIPILE_DSN || '') ? env.UNIPILE_DSN : 'https://' + env.UNIPILE_DSN;
+  const kopf = { 'X-API-KEY': env.UNIPILE_KEY, accept: 'application/json', ...(typeof opt.body === 'string' ? { 'Content-Type': 'application/json' } : {}) };
+  return fetch(basis.replace(/\/$/, '') + pfad, { ...opt, headers: { ...kopf, ...(opt.headers || {}) } });
+}
+async function unipileAblegen(env, d) {
+  if (!d.message_id) return;
+  // Eigene Nachrichten (vom Handy gesendet) kommen auch als message_received: nicht als Eingang ablegen
+  if (d.account_info?.user_id && d.sender?.attendee_provider_id && d.account_info.user_id === d.sender.attendee_provider_id) return;
+  const id = 'up_' + String(d.message_id).replace(/[^\w-]/g, '').slice(0, 80);
+  if (await env.DB.prepare('SELECT 1 FROM daten WHERE s = ? AND id = ?').bind('eingang', id).first()) return;
+  const roh = String(d.sender?.attendee_provider_id || '');
+  const tel = /^\d{6,}@/.test(roh) ? '+' + roh.split('@')[0] : '';
+  const e = { id, richtung: 'ein', kanal: 'wa', von: String(d.sender?.attendee_name || tel || 'WhatsApp').slice(0, 120), tel, kontaktId: '', projektId: '', text: String(d.message || ''), fotos: [],
+    zeit: new Date(d.timestamp || Date.now()).toISOString(), status: 'neu', roh: true, unipileChat: d.chat_id || '' };
+  if ((d.attendees || []).length > 2) e.gruppe = true;
+  for (const a of (d.attachments || []).slice(0, 5)) {
+    if (a.unavailable || !a.id) continue;
+    const r = await unipile(env, `/api/v1/messages/${encodeURIComponent(d.message_id)}/attachments/${encodeURIComponent(a.id)}`).catch(() => null);
+    if (!r?.ok) continue;
+    const bytes = new Uint8Array(await r.arrayBuffer());
+    const mime = a.mimetype || r.headers.get('content-type') || '';
+    if ((a.type === 'audio' || /^audio\//.test(mime)) && bytes.length <= MAX_AUDIO) {
+      const t = await abschreiben(env, bytes).catch(() => '');
+      e.text = (e.text ? e.text + '\n' : '') + (t ? '[Sprachnachricht] ' + t : '[Sprachnachricht – bitte in WhatsApp anhören]');
+      e.sprachnachricht = true;
+    } else if ((a.type === 'img' || /^image\//.test(mime)) && bytes.length <= MAX_BILD) e.fotos.push(`data:${mime || 'image/jpeg'};base64,${base64(bytes)}`);
+    else e.text = (e.text ? e.text + '\n' : '') + `[Anhang: ${a.type || mime || 'Datei'}]`;
+  }
+  await schreiben(env, { s: 'eingang', id, t: 1, geloescht: false, obj: e }, 'server');
+}
+
+// ---------- Twilio (Mailbox) ----------
+const xmlText = s => String(s).replace(/[<>&"']/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' }[c]));
+// Signatur nach Twilio: HMAC-SHA1 über URL + alle Parameter (nach Namen sortiert, Name und Wert aneinander), Base64
+export async function twilioSignatur(adresse, params, token) {
+  const text = adresse + Object.keys(params).sort().map(k => k + params[k]).join('');
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(token), { name: 'HMAC', hash: 'SHA-1' }, false, ['sign']);
+  return base64(new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(text))));
+}
+async function twilioSignaturOk(adresse, params, sig, token) {
+  if (!sig) return false;
+  return gleich(await twilioSignatur(adresse, params, token), sig);
+}
+async function twilioAblegen(env, p, von) {
+  const id = 'tw_' + String(p.RecordingSid || p.CallSid).replace(/[^\w-]/g, '').slice(0, 60);
+  if (await env.DB.prepare('SELECT 1 FROM daten WHERE s = ? AND id = ?').bind('eingang', id).first()) return;
+  if (!/^https:\/\/api\.twilio\.com\//.test(p.RecordingUrl) && !(env.TWILIO_API && p.RecordingUrl.startsWith(env.TWILIO_API))) return; // nur echte Twilio-Aufnahmen laden
+  const r = await fetch(p.RecordingUrl + '.mp3', { headers: { Authorization: 'Basic ' + btoa(env.TWILIO_SID + ':' + env.TWILIO_TOKEN) } }).catch(() => null);
+  const bytes = r?.ok ? new Uint8Array(await r.arrayBuffer()) : null;
+  const t = bytes ? await abschreiben(env, bytes).catch(() => '') : '';
+  const tel = /^\+?\d{6,}$/.test(von) ? '+' + nummer(von) : '';
+  const e = { id, richtung: 'ein', kanal: 'tel', von: tel || 'Mailbox', tel, kontaktId: '', projektId: '', fotos: [], zeit: new Date().toISOString(), status: 'neu', roh: true, sprachnachricht: true,
+    dauer: Number(p.RecordingDuration) || 0, text: t ? '[Mailbox] ' + t : `[Mailbox-Nachricht (${Number(p.RecordingDuration) || 0} s) – konnte nicht abgeschrieben werden]` };
+  await schreiben(env, { s: 'eingang', id, t: 1, geloescht: false, obj: e }, 'server');
 }
 
 async function lesen(env, s, id) {

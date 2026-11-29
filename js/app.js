@@ -6,7 +6,7 @@ import { demoDaten } from './demo.js';
 import { vormerken, allesVormerken, anmelden, abgleichen, nehmen, lokalBehalten } from './sync.js';
 import { SERVER } from './config.js';
 
-const APP_VERSION = '1.4.1';
+const APP_VERSION = '1.5.0';
 const $ = s => document.querySelector(s);
 
 // Datenbank blockiert (klaudi in einem anderen Tab/Fenster noch offen): deutlicher Hinweis statt stillem Hängen
@@ -503,7 +503,7 @@ async function entwurfSenden(e, i) {
   // Stufe 2: direkt über die WhatsApp Business API senden
   if (direkt) {
     try {
-      await worker('/api/senden', { method: 'POST', body: JSON.stringify({ an: k.tel, text: x.text }) });
+      await worker('/api/senden', { method: 'POST', body: JSON.stringify({ an: k.tel, text: x.text, chat: e.unipileChat && e.tel && e164(e.tel) === e164(k.tel) ? e.unipileChat : '' }) });
       toast('Gesendet.');
     } catch (err) {
       toast('Direktversand fehlgeschlagen: ' + err.message, 5000);
@@ -871,6 +871,7 @@ function einstellungenBlatt() {
     <label class="schalter"><input type="checkbox" id="e-abend" ${e.abendfrage?.an ? 'checked' : ''}><span>Abendfrage: täglich fragen, ob vom Tag noch etwas festzuhalten ist</span></label>
     <label class="feld"><span>Uhrzeit der Abendfrage</span><input id="e-abend-zeit" type="time" value="${esc(e.abendfrage?.uhrzeit || '18:30')}"></label>
     <label class="schalter"><input type="checkbox" id="e-vorlesen" ${e.vorlesenAuto ? 'checked' : ''}><span>Antworten auf Fragen automatisch vorlesen</span></label>
+    ${verbunden() && S.einst.unipile ? `<div class="knoepfe"><button class="knopf" data-a="unipile">${ic('i-wa')}WhatsApp über Unipile empfangen</button></div>` : ''}
     ${verbunden() ? `<div class="knoepfe"><button class="knopf" data-a="gmail">${ic('i-mail')}Gmail verbinden</button></div><p class="hinweis">Neue Mails aus deinem Posteingang kommen von selbst in klaudi, Mailbox-Nachrichten als Mail mit Aufnahme werden abgeschrieben.</p>` : ''}
     ${verbunden() ? `<div class="knoepfe"><button class="knopf" data-a="kal-abo">${ic('i-kal')}iPhone-Kalender abonnieren</button></div><p class="hinweis">Mit Abo erinnert der iPhone-Kalender an Termine und stellt die Abendfrage.</p>` : ''}
     <h3>Nicht speichern</h3>
@@ -1160,6 +1161,7 @@ document.addEventListener('click', async ev => {
       await einstSpeichern({ ...S.einst, gesperrt: g }); blattZu(); einstellungenBlatt(); toast('Wird wieder gespeichert.'); break;
     }
     case 'gmail': gmailVerbinden(); break;
+    case 'unipile': try { const d = await worker('/api/unipile', { method: 'POST', body: '{}' }); toast(d.neu ? 'Unipile ist verbunden. Neue WhatsApp-Nachrichten kommen jetzt von selbst.' : 'Unipile war schon verbunden.', 4000); } catch (err) { toast(err.message, 6000); } break;
     case 'abend-ja': await einstSpeichern({ ...S.einst, abendfrageTag: isoTag(new Date()) }); render(); sprechModus(); break;
     case 'abend-nein': await einstSpeichern({ ...S.einst, abendfrageTag: isoTag(new Date()) }); render(); break;
     case 'kal-abo': kalenderAbo(); break;
@@ -1224,6 +1226,8 @@ async function start() {
   if (q.get('paket')) { await startpaketLaden(q.get('paket')); history.replaceState(null, '', location.pathname); }
   else if (!S.einst.eingerichtet || (!verbunden() && (S.einst.server || SERVER) && !S.einst.nurLokal)) anmeldeBlatt();
   await synchronisieren();
+  // Serverfähigkeiten auffrischen (z.B. WhatsApp/Unipile nachträglich eingerichtet)
+  if (verbunden()) worker('/api/status').then(st => { if (st.whatsapp !== S.einst.whatsapp || st.unipile !== S.einst.unipile) einstellungenSpeichern({ ...S.einst, whatsapp: !!st.whatsapp, unipile: !!st.unipile }).then(e => { S.einst = e; render(); }); }).catch(() => {});
   if (q.get('abend')) { history.replaceState(null, '', location.pathname); if (S.einst.eingerichtet) { await einstSpeichern({ ...S.einst, abendfrageTag: isoTag(new Date()) }); render(); sprechModus(); } }
   if (q.get('text')) { erfassen({ kanal: q.get('kanal') || 'wa', text: q.get('text'), von: q.get('von') || '' }); history.replaceState(null, '', location.pathname); }
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});

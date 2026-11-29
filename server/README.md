@@ -42,6 +42,28 @@ Zusätzlich die Secrets `WA_TOKEN`, `WA_PHONE_ID`, `APP_SECRET` und `VERIFY_TOKE
 
 Grenzen: Eine Nummer der WhatsApp-Business-App braucht den Coexistence-Modus. Freie Antworten gehen nur innerhalb von 24 Stunden nach der letzten Kundennachricht. Sprachnachrichten kommen als Hinweis an.
 
+## WhatsApp über Unipile (Alternative zur Cloud API)
+
+Unipile verbindet ein bestehendes WhatsApp-Konto per QR-Code wie WhatsApp Web (verknüpftes Gerät). Das ist inoffiziell: Ein Sperrrisiko für die Nummer ist nicht auszuschließen, zuerst mit einer Testnummer probieren. Kosten: 7 Tage kostenlos, danach mindestens 49 € im Monat (bis 10 Konten).
+
+1. Konto auf unipile.com anlegen, im Dashboard WhatsApp verbinden (QR-Code mit dem Handy scannen).
+2. Im Dashboard ablesen: DSN (z.B. `api1.unipile.com:13111`), Access Token, Account-ID des WhatsApp-Kontos.
+3. Als GitHub-Secrets eintragen: `UNIPILE_DSN`, `UNIPILE_KEY`, `UNIPILE_ACCOUNT_ID`. Workflow „Server einrichten und aktualisieren“ starten.
+4. In der App: ••• → Einstellungen → „WhatsApp über Unipile empfangen“. Der Server meldet seinen Webhook selbst bei Unipile an.
+
+Sind Unipile-Secrets gesetzt, gehen Antworten über Unipile raus (im bestehenden Chat), sonst über die Cloud API.
+
+## Mailbox über Twilio
+
+Twilio nimmt Anrufe an, spielt eine Ansage, nimmt auf; klaudi schreibt die Aufnahme mit Workers AI ab (Twilios eigene Abschrift kann nur Englisch). Deutsche Festnetz- und Mobilnummern gibt Twilio nur an Firmen (Handelsregisterauszug oder Gewerbeanmeldung, Adresse im Vorwahlbereich). Kosten Festnetznummer ca. 1,35 $/Monat plus 1 Cent pro Minute; die Testphase reicht nicht (nur bestätigte Anrufer).
+
+1. Twilio-Konto auf die Firma anlegen, Regulatory Bundle für eine deutsche Ortsnummer einreichen, Nummer kaufen.
+2. GitHub-Secrets: `TWILIO_SID` (Account SID), `TWILIO_TOKEN` (Auth Token). Workflow starten.
+3. Bei der Nummer unter „A call comes in“: Webhook `https://<dein-worker>.workers.dev/twilio/anruf`, HTTP POST.
+4. Am Handy „Rufumleitung bei Nichtannahme / besetzt / nicht erreichbar“ auf die Twilio-Nummer setzen.
+
+Die Ansage lässt sich über das Feld `mailboxAnsage` in den Einstellungen ändern; Standard: „Guten Tag, Sie sind mit der Mailbox von <Name> verbunden …“.
+
 ## Kosten
 
 Cloudflare Workers und D1 im kostenlosen Plan: 100.000 Anfragen pro Tag, 5 Mio. gelesene und 100.000 geschriebene Zeilen pro Tag, 5 GB Speicher. Für eine Person mit mehreren Geräten reicht das deutlich.

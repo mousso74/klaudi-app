@@ -18,7 +18,7 @@ const freierPort = () => new Promise(ok => { const s = http.createServer(); s.li
 // Attrappe für api.anthropic.com und graph.facebook.com
 export async function attrappe() {
   const port = await freierPort();
-  const a = { port, url: `http://127.0.0.1:${port}`, claude: [], graph: [], stt: [], sttText: 'Hallo, hier ist Berger, bitte zurückrufen.', claudeAntwort: null };
+  const a = { port, url: `http://127.0.0.1:${port}`, claude: [], graph: [], stt: [], unipile: [], upHooks: [], twilio: [], sttText: 'Hallo, hier ist Berger, bitte zurückrufen.', claudeAntwort: null };
   a.server = http.createServer(async (req, res) => {
     let body = ''; for await (const c of req) body += c;
     const send = (status, obj, typ = 'application/json') => { res.writeHead(status, { 'content-type': typ, 'request-id': 'req_test' }); res.end(typeof obj === 'string' || Buffer.isBuffer(obj) ? obj : JSON.stringify(obj)); };
@@ -27,6 +27,22 @@ export async function attrappe() {
       a.claude.push({ url: req.url, headers: req.headers, body: b });
       const inhalt = a.claudeAntwort ? a.claudeAntwort(b) : { ok: true };
       return send(200, { id: 'msg_test', type: 'message', role: 'assistant', model: b.model, stop_reason: 'end_turn', content: [{ type: 'text', text: typeof inhalt === 'string' ? inhalt : JSON.stringify(inhalt) }], usage: { input_tokens: 1, output_tokens: 1 } });
+    }
+    if (req.url.startsWith('/api/v1/')) { // Unipile
+      a.unipile.push({ url: req.url, method: req.method, headers: req.headers, body });
+      if (req.headers['x-api-key'] !== 'unipile-key') return send(401, { title: 'Unauthorized' });
+      if (req.url === '/api/v1/webhooks' && req.method === 'GET') return send(200, { object: 'WebhookList', items: a.upHooks });
+      if (req.url === '/api/v1/webhooks' && req.method === 'POST') { a.upHooks.push(JSON.parse(body)); return send(201, { object: 'WebhookCreated', webhook_id: 'wh' + a.upHooks.length }); }
+      if (/\/attachments\/att_audio$/.test(req.url)) return send(200, crypto.randomBytes(40 * 1024), 'audio/ogg');
+      if (/\/attachments\/att_img$/.test(req.url)) return send(200, crypto.randomBytes(20 * 1024), 'image/jpeg');
+      if (/^\/api\/v1\/chats\/[^/]+\/messages$/.test(req.url)) return send(201, { object: 'MessageSent', message_id: 'um1' });
+      if (req.url === '/api/v1/chats' && req.method === 'POST') return send(201, { object: 'ChatStarted', chat_id: 'chat_neu', message_id: 'um2' });
+      return send(404, { title: 'unbekannt' });
+    }
+    if (req.url.startsWith('/2010-04-01/')) { // Twilio-Aufnahme
+      a.twilio.push({ url: req.url, headers: req.headers });
+      if (req.headers.authorization !== 'Basic ' + Buffer.from('AC123:twilio-token').toString('base64')) return send(401, { message: 'auth' });
+      return send(200, crypto.randomBytes(30 * 1024), 'audio/mpeg');
     }
     if (req.url === '/stt') { const b = JSON.parse(body || '{}'); a.stt.push(b); return send(200, { text: a.sttText }); }
     a.graph.push({ url: req.url, method: req.method, headers: req.headers, body });
