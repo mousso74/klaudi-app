@@ -2,8 +2,10 @@ import { db, einstellungen, einstellungenSpeichern, neueId, exportieren, importi
 import { ordnen, ueberarbeiten, schluesselTesten, fehlerText, STANDARD_MODELL, STANDARD_STIL } from './ki.js';
 import { esc, KANAELE, ROLLEN, kuerzel, zeitKurz, isoTag, langDatum, wt, terminStart, sendeLink, bildVerkleinern, ics, dateiTeilenOderLaden, spracheStarten } from './hilfen.js';
 import { demoDaten } from './demo.js';
+import { vormerken, allesVormerken, anmelden, abgleichen, nehmen, lokalBehalten } from './sync.js';
+import { SERVER } from './config.js';
 
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.2.0';
 const $ = s => document.querySelector(s);
 const inhalt = $('#inhalt');
 
@@ -23,9 +25,19 @@ const projekt = id => S.projekte.find(p => p.id === id);
 const kontakt = id => S.kontakte.find(k => k.id === id);
 const offen = () => S.eingang.filter(e => e.richtung !== 'aus' && e.status !== 'erledigt').sort((a, b) => b.zeit.localeCompare(a.zeit));
 const daten = () => ({ projekte: S.projekte, kontakte: S.kontakte, termine: S.termine });
+const verbunden = () => !!(S.einst.server && S.einst.token);
+const kiBereit = () => !!(S.einst.apiKey || (verbunden() && S.einst.claudeServer !== false));
+const waDirekt = () => verbunden() && !!S.einst.whatsapp;
+// Einstellungen speichern und (ohne gerätebezogene Felder) mit anderen Geräten abgleichen
+async function einstSpeichern(neu) {
+  S.einst = await einstellungenSpeichern(neu);
+  if (verbunden()) { await vormerken('einstellungen', 'profil', S.einst); planeSync(); }
+  return S.einst;
+}
 
 async function speichern(sammlung, obj) {
   await db.speichere(sammlung, obj);
+  if (verbunden()) { await vormerken(sammlung, obj.id, obj); planeSync(); }
   const liste = S[sammlung];
   const i = liste.findIndex(x => x.id === obj.id);
   if (i >= 0) liste[i] = obj; else liste.push(obj);
@@ -33,6 +45,7 @@ async function speichern(sammlung, obj) {
 }
 async function entfernen(sammlung, id) {
   await db.loesche(sammlung, id);
+  if (verbunden()) { await vormerken(sammlung, id, null, true); planeSync(); }
   S[sammlung] = S[sammlung].filter(x => x.id !== id);
 }
 
@@ -127,7 +140,7 @@ function renderStart() {
     h += `<p class="label">Bitte kurz prüfen</p>`;
     for (const e of o) { h += eingangZeile(e); if (e.vorlage) h += vorlageKarte(e); }
   } else {
-    h += `<div class="leer"><b>Alles erledigt.</b><br>Neues kommt über das Mikrofon unten, über ••• → Neuer Eingang${S.einst.workerUrl ? ' oder direkt über WhatsApp' : ''}.</div>`;
+    h += `<div class="leer"><b>Alles erledigt.</b><br>Neues kommt über das Mikrofon unten, über ••• → Neuer Eingang${waDirekt() ? ' oder direkt über WhatsApp' : ''}.</div>`;
   }
   h += `<p class="label">Alle Projekte <button data-a="neues-projekt">+ Neu</button></p>`;
   if (S.projekte.length > 5) h += `<label class="suche">${ic('i-such')}<input id="suche" placeholder="Projekt suchen" value="${esc(S.suche)}"></label>`;
@@ -264,9 +277,9 @@ function zeigeEingang(id) {
   if (S.laeuft.has(e.id)) {
     h += `<div class="denkt"><i></i>klaudi ordnet zu …</div>`;
   } else if (!v) {
-    h += `<div class="hinweis ${S.einst.apiKey ? '' : 'warn'}">${S.einst.apiKey ? 'Noch nicht eingeordnet.' : 'Ohne API-Schlüssel kann klaudi nicht vorlegen. Du kannst trotzdem selbst zuordnen.'}</div>`;
+    h += `<div class="hinweis ${kiBereit() ? '' : 'warn'}">${kiBereit() ? 'Noch nicht eingeordnet.' : 'Ohne Anmeldung am Server kann klaudi nicht vorlegen. Du kannst trotzdem selbst zuordnen.'}</div>`;
     if (e.fehler) h += `<div class="hinweis warn">${esc(e.fehler)}</div>`;
-    h += `<div class="knoepfe"><button class="knopf ja" data-a="neu-ordnen" data-id="${e.id}" ${S.einst.apiKey ? '' : 'disabled'}>klaudi ordnen lassen</button></div>`;
+    h += `<div class="knoepfe"><button class="knopf ja" data-a="neu-ordnen" data-id="${e.id}" ${kiBereit() ? '' : 'disabled'}>klaudi ordnen lassen</button></div>`;
   } else {
     h += `<h3>Was klaudi verstanden hat</h3><div class="karte"><b>${esc(v.zusammenfassung)}</b>`;
     for (const x of v.vermerke || []) h += `<div class="kz"><span>${esc(x.art)}</span><b>${esc(x.text)}</b></div>`;
@@ -288,7 +301,7 @@ function zeigeEingang(id) {
           <div class="entwurf" id="ew-${i}">${esc(x.text)}</div>
           ${x.gesendet ? `<p class="erledigt">${ic('i-haken')}${x.kanal === 'tel' ? 'Angerufen' : 'Freigegeben'} ${zeitKurz(x.gesendet)}</p>` : `
           <div class="knoepfe"><button class="knopf" data-a="ew-bearbeiten" data-i="${i}">Bearbeiten</button><button class="knopf" data-a="ew-sprechen" data-i="${i}">${ic('i-mic')}Ändern</button></div>
-          <div class="knoepfe"><button class="knopf ja" data-a="ew-senden" data-i="${i}">${x.kanal === 'tel' ? ic('i-tel') + 'Anrufen' : (x.kanal === 'wa' && S.einst.workerUrl && k?.tel ? 'Senden' : 'Bestätigen & öffnen')}</button></div>`}
+          <div class="knoepfe"><button class="knopf ja" data-a="ew-senden" data-i="${i}">${x.kanal === 'tel' ? ic('i-tel') + 'Anrufen' : (x.kanal === 'wa' && waDirekt() && k?.tel ? 'Senden' : 'Bestätigen & öffnen')}</button></div>`}
         </div>`;
       });
     }
@@ -307,7 +320,7 @@ function zeigeEingang(id) {
     }
   }
   h += `<div class="knoepfe" style="margin-top:16px">
-    ${v ? `<button class="knopf" data-a="neu-ordnen" data-id="${e.id}" ${S.einst.apiKey ? '' : 'disabled'}>Neu ordnen</button>` : ''}
+    ${v ? `<button class="knopf" data-a="neu-ordnen" data-id="${e.id}" ${kiBereit() ? '' : 'disabled'}>Neu ordnen</button>` : ''}
     <button class="knopf dunkel" data-a="erledigen" data-id="${e.id}">${e.status === 'erledigt' ? 'Zuordnung speichern' : 'Übernehmen & erledigt'}</button></div>
     <div class="knoepfe"><button class="knopf klein" data-a="eingang-loeschen" data-id="${e.id}" style="color:var(--o-tief)">Löschen</button></div>`;
   blatt(h);
@@ -372,14 +385,17 @@ async function allesUebernehmen(e) {
 
 async function entwurfSenden(e, i) {
   const x = e.vorlage.entwuerfe[i];
-  const k = kontakt(x.kontakt_id) || (i === 0 && (kontakt(e.kontaktId) || (e.tel ? { name: e.von, tel: e.tel } : null))) || null;
-  const direkt = x.kanal === 'wa' && S.einst.workerUrl && k?.tel;
+  const nk = e.vorlage.neuer_kontakt;
+  const neuerK = nk?.name && (nk.tel || nk.email) && (i === 0 || nk.name === x.empfaenger) ? { name: nk.name, tel: nk.tel, email: nk.email } : null;
+  let k = kontakt(x.kontakt_id) || (i === 0 && (kontakt(e.kontaktId) || (e.tel ? { name: e.von, tel: e.tel } : null))) || neuerK;
+  const direkt = x.kanal === 'wa' && waDirekt() && k?.tel;
   // Link SOFORT öffnen (noch innerhalb des Tipps), sonst blockiert iOS das Öffnen
   if (!direkt) {
     const link = sendeLink(x.kanal, k, x.text, x.betreff);
     if (x.kanal === 'wa') window.open(link, '_blank'); else location.href = link;
   }
   await zuordnungAnwenden(e);
+  if (!k?.id && i === 0 && kontakt(e.kontaktId)) k = kontakt(e.kontaktId); // eben angelegt
   // Stufe 2: direkt über die WhatsApp Business API senden
   if (direkt) {
     try {
@@ -409,7 +425,7 @@ async function schnellBestaetigen(id) {
 }
 
 async function einordnen(e) {
-  if (!S.einst.apiKey) return;
+  if (!kiBereit()) return;
   S.laeuft.add(e.id); render();
   try {
     e.vorlage = await ordnen(S.einst, daten(), e);
@@ -440,7 +456,7 @@ function erfassen({ kanal = 'memo', text = '', von = '', sofortSprechen = false,
     <label class="feld"><span id="f-text-label">Text</span><textarea id="f-text" placeholder="Nachricht einfügen oder diktieren">${esc(text)}</textarea></label>
     <label class="knopf" style="width:100%">${ic('i-foto')}Fotos hinzufügen<input id="f-fotos" type="file" accept="image/*" multiple hidden></label>
     <div class="vorschau" id="f-vorschau"></div>
-    <div class="knoepfe"><button class="knopf ja" data-a="f-speichern">${S.einst.apiKey ? 'klaudi ordnen lassen' : 'Speichern'}</button></div>`;
+    <div class="knoepfe"><button class="knopf ja" data-a="f-speichern">${kiBereit() ? 'klaudi ordnen lassen' : 'Speichern'}</button></div>`;
   blatt(h, { beiSchliessen: () => { erkennung?.stop(); erkennung = null; } });
   const setKanal = k => {
     kanal = k;
@@ -484,7 +500,7 @@ function erfassen({ kanal = 'memo', text = '', von = '', sofortSprechen = false,
     await speichern('eingang', e);
     blattZu();
     S.ansicht = null; S.tab = 'projekte'; render();
-    if (S.einst.apiKey) einordnen(e); else toast('Gespeichert. Für Vorlagen API-Schlüssel eintragen.');
+    if (kiBereit()) einordnen(e); else toast('Gespeichert. Für Vorlagen bitte am Server anmelden.');
   };
 }
 
@@ -604,16 +620,16 @@ function mehrMenue() {
     <button data-m="foto">${ic('i-foto')}Foto ablegen</button>
     <button data-m="kontakt">${ic('i-person')}Neuer Kontakt</button>
     <button data-m="projekt">${ic('i-ordner')}Neues Projekt</button>
-    ${S.einst.workerUrl ? `<button data-m="sync">${ic('i-wa')}WhatsApp jetzt abrufen</button>` : ''}
+    ${verbunden() ? `<button data-m="sync">${ic('i-wa')}Jetzt abgleichen</button>` : ''}
     <button data-m="einst">${ic('i-notiz')}Einstellungen</button>
-  </div><p class="hinweis" style="margin-top:14px">klaudi ${APP_VERSION} · Daten liegen nur auf diesem iPhone.</p>`);
+  </div><p class="hinweis" style="margin-top:14px">klaudi ${APP_VERSION} · ${verbunden() ? 'Abgeglichen mit allen angemeldeten Geräten.' : 'Daten liegen nur auf diesem Gerät.'}</p>`);
   document.querySelectorAll('#blatt [data-m]').forEach(b => b.onclick = () => {
     const m = b.dataset.m;
     if (m === 'neu') erfassen({ kanal: 'wa' });
     if (m === 'foto') { erfassen({ kanal: 'foto' }); setTimeout(() => $('#f-fotos')?.click(), 50); }
     if (m === 'kontakt') kontaktFormular();
     if (m === 'projekt') projektFormular();
-    if (m === 'sync') { blattZu(); abrufen(true); }
+    if (m === 'sync') { blattZu(); synchronisieren(true); }
     if (m === 'einst') einstellungenBlatt();
   });
 }
@@ -627,23 +643,27 @@ function einstellungenBlatt() {
     <label class="feld"><span>Ich bin</span><select id="e-rolle"><option value="planer" ${e.rolle !== 'handwerk' ? 'selected' : ''}>Bauträger / Planer / Bauleiter</option><option value="handwerk" ${e.rolle === 'handwerk' ? 'selected' : ''}>Handwerker</option></select></label>
     <label class="feld"><span>Gruß / Signatur</span><input id="e-sig" value="${esc(e.signatur || '')}" placeholder="z.B. Viele Grüße Armin Moussavi"></label>
     <label class="feld"><span>Schreibstil für Entwürfe</span><textarea id="e-stil" style="min-height:160px">${esc(e.stil || STANDARD_STIL)}</textarea></label>
+    <h3>Konto</h3>
+    ${verbunden() ? `<div class="hinweis">Angemeldet am Server ${esc(S.einst.server.replace(/^https:\/\//, ''))}. Alle Geräte mit diesem Passwort sehen dieselben Daten.${S.einst.syncZeit ? ' Zuletzt abgeglichen ' + zeitKurz(new Date(S.einst.syncZeit).toISOString()) + '.' : ''}</div>
+    <div class="knoepfe"><button class="knopf" id="e-sync">Jetzt abgleichen</button><button class="knopf" id="e-abmelden">Abmelden</button></div>`
+    : `<div class="hinweis warn">Nicht angemeldet. Daten liegen nur auf diesem Gerät.</div><div class="knoepfe"><button class="knopf ja" id="e-anmelden">Anmelden</button></div>`}
     <h3>Claude</h3>
-    <label class="feld"><span>Anthropic API-Schlüssel</span><input id="e-key" type="password" value="${esc(e.apiKey || '')}" placeholder="sk-ant-…" autocomplete="off"><small>Bleibt nur auf diesem iPhone. Erstellen unter console.anthropic.com → API Keys.</small></label>
+    ${verbunden() ? '' : `<label class="feld"><span>Anthropic API-Schlüssel (nur ohne Server nötig)</span><input id="e-key" type="password" value="${esc(e.apiKey || '')}" placeholder="sk-ant-…" autocomplete="off"></label>`}
     <label class="feld"><span>Modell</span><input id="e-modell" value="${esc(e.modell || STANDARD_MODELL)}"></label>
     <label class="feld"><span>Gründlichkeit</span><select id="e-effort">${[['low', 'schnell'], ['medium', 'mittel'], ['high', 'gründlich']].map(([v, n]) => `<option value="${v}" ${(e.effort || 'low') === v ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
-    <div class="knoepfe"><button class="knopf" id="e-test">Schlüssel testen</button></div>
-    <h3>WhatsApp direkt (Stufe 2)</h3>
-    <label class="feld"><span>Server-Adresse</span><input id="e-worker" value="${esc(e.workerUrl || '')}" placeholder="https://klaudi.<name>.workers.dev"></label>
-    <label class="feld"><span>Zugangsschlüssel</span><input id="e-wtoken" type="password" value="${esc(e.workerToken || '')}" autocomplete="off"></label>
+    <div class="knoepfe"><button class="knopf" id="e-test">Claude testen</button></div>
     <div class="knoepfe"><button class="knopf ja" id="e-ok">Speichern</button></div>
     <h3>Daten</h3>
     <label class="feld"><span>Startpaket einfügen</span><textarea id="e-paket" style="min-height:70px" placeholder="Code aus dem Chat hier einfügen"></textarea></label>
     <div class="knoepfe"><button class="knopf" id="e-paket-ok">Startpaket laden</button></div>
     <div class="knoepfe"><button class="knopf" id="e-export">Backup sichern</button><label class="knopf">Backup laden<input id="e-import" type="file" accept="application/json,.json" hidden></label></div>
-    <div class="knoepfe"><button class="knopf" id="e-demo">Beispieldaten</button><button class="knopf" id="e-loeschen" style="color:var(--o-tief)">Alles löschen</button></div>
+    <div class="knoepfe">${verbunden() ? '<button class="knopf" id="e-neuladen">Dieses Gerät neu laden</button>' : '<button class="knopf" id="e-demo">Beispieldaten</button><button class="knopf" id="e-loeschen" style="color:var(--o-tief)">Alles löschen</button>'}</div>
     <p class="hinweis" style="margin-top:12px">klaudi ${APP_VERSION}</p>`);
-  const lies = () => ({ ...S.einst, name: $('#e-name').value.trim(), firma: $('#e-firma').value.trim(), rolle: $('#e-rolle').value, signatur: $('#e-sig').value.trim(), stil: $('#e-stil').value.trim() === STANDARD_STIL ? '' : $('#e-stil').value.trim(), apiKey: $('#e-key').value.trim(), modell: $('#e-modell').value.trim() || STANDARD_MODELL, effort: $('#e-effort').value, workerUrl: $('#e-worker').value.trim().replace(/\/$/, ''), workerToken: $('#e-wtoken').value.trim() });
-  $('#e-ok').onclick = async () => { S.einst = await einstellungenSpeichern(lies()); toast('Gespeichert.'); blattZu(); render(); starteAbruf(); };
+  const lies = () => ({ ...S.einst, name: $('#e-name').value.trim(), firma: $('#e-firma').value.trim(), rolle: $('#e-rolle').value, signatur: $('#e-sig').value.trim(), stil: $('#e-stil').value.trim() === STANDARD_STIL ? '' : $('#e-stil').value.trim(), apiKey: $('#e-key') ? $('#e-key').value.trim() : S.einst.apiKey, modell: $('#e-modell').value.trim() || STANDARD_MODELL, effort: $('#e-effort').value });
+  $('#e-ok').onclick = async () => { await einstSpeichern(lies()); toast('Gespeichert.'); blattZu(); render(); };
+  $('#e-sync') && ($('#e-sync').onclick = () => { blattZu(); synchronisieren(true); });
+  $('#e-abmelden') && ($('#e-abmelden').onclick = async () => { if (!confirm('Auf diesem Gerät abmelden? Die Daten bleiben auf dem Server.')) return; await synchronisieren(); fetch(S.einst.server + '/api/logout', { method: 'POST', headers: { Authorization: 'Bearer ' + S.einst.token } }).catch(() => {}); S.einst = await einstellungenSpeichern({ ...S.einst, token: '' }); blattZu(); render(); anmeldeBlatt(); });
+  $('#e-anmelden') && ($('#e-anmelden').onclick = () => anmeldeBlatt());
   $('#e-test').onclick = async () => {
     const b = $('#e-test'); b.disabled = true; b.textContent = 'Teste …';
     try { await schluesselTesten(lies()); toast('Schlüssel funktioniert.'); } catch (err) { toast(fehlerText(err), 5000); }
@@ -652,19 +672,25 @@ function einstellungenBlatt() {
   $('#e-paket-ok').onclick = async () => { await startpaketLaden($('#e-paket').value); };
   $('#e-export').onclick = async () => dateiTeilenOderLaden(`klaudi-backup-${isoTag(new Date())}.json`, JSON.stringify(await exportieren()), 'application/json');
   $('#e-import').onchange = async ev => {
-    try { await importieren(JSON.parse(await ev.target.files[0].text())); await laden(); toast('Backup geladen.'); blattZu(); render(); } catch (err) { toast(err.message, 4000); }
+    try { await importieren(JSON.parse(await ev.target.files[0].text())); await laden(); if (verbunden()) { await allesVormerken(Date.now()); synchronisieren(); } toast('Backup geladen.'); blattZu(); render(); } catch (err) { toast(err.message, 4000); }
   };
-  $('#e-demo').onclick = async () => {
+  $('#e-demo') && ($('#e-demo').onclick = async () => {
     const d = demoDaten();
     for (const s of Object.keys(d)) for (const o of d[s]) await speichern(s, o);
     toast('Beispieldaten geladen.'); blattZu(); S.ansicht = null; S.tab = 'projekte'; render();
-    if (S.einst.apiKey) for (const e of d.eingang) einordnen(S.eingang.find(x => x.id === e.id));
-  };
-  $('#e-loeschen').onclick = async () => {
+    if (kiBereit()) for (const e of d.eingang) einordnen(S.eingang.find(x => x.id === e.id));
+  });
+  $('#e-neuladen') && ($('#e-neuladen').onclick = async () => {
+    if (!confirm('Alle Daten auf diesem Gerät verwerfen und vom Server neu laden? Noch nicht abgeglichene Änderungen gehen verloren.')) return;
+    for (const s of ['projekte', 'kontakte', 'eingang', 'termine', 'aufgaben', 'warteschlange']) await db.leere(s);
+    S.einst = await einstellungenSpeichern({ ...S.einst, letzterSync: 0 });
+    await laden(); blattZu(); S.ansicht = null; render(); synchronisieren(true);
+  });
+  $('#e-loeschen') && ($('#e-loeschen').onclick = async () => {
     if (!confirm('Wirklich alle Projekte, Kontakte, Nachrichten und Termine löschen? Einstellungen bleiben.')) return;
     for (const s of ['projekte', 'kontakte', 'eingang', 'termine', 'aufgaben']) await db.leere(s);
     await laden(); blattZu(); S.ansicht = null; render();
-  };
+  });
 }
 
 // Startpaket: base64-kodiertes JSON (UTF-8) mit Einstellungen, Projekten, Kontakten
@@ -673,7 +699,7 @@ async function startpaketLaden(code) {
     const roh = code.trim().replace(/^klaudi:/, '').replace(/\s+/g, '');
     const json = new TextDecoder().decode(Uint8Array.from(atob(roh), c => c.charCodeAt(0)));
     const p = JSON.parse(json);
-    if (p.einstellungen) S.einst = await einstellungenSpeichern({ ...S.einst, ...Object.fromEntries(Object.entries(p.einstellungen).filter(([k]) => !['apiKey', 'workerToken'].includes(k) || !S.einst[k])) });
+    if (p.einstellungen) await einstSpeichern({ ...S.einst, ...Object.fromEntries(Object.entries(p.einstellungen).filter(([k]) => !['apiKey', 'workerToken', 'token', 'server'].includes(k) || !S.einst[k])) });
     for (const s of ['projekte', 'kontakte', 'termine', 'aufgaben']) for (const o of p[s] || []) {
       const alt = S[s].find(x => x.id === o.id);
       await speichern(s, alt ? { ...o, ...alt, beteiligte: alt.beteiligte?.length ? alt.beteiligte : o.beteiligte } : o);
@@ -687,54 +713,103 @@ async function startpaketLaden(code) {
   }
 }
 
-function willkommen() {
-  blatt(`<h2>Willkommen bei klaudi</h2>
-    <p>WhatsApp, E-Mail, Mailbox und Sprachnotizen landen im richtigen Projekt. Die Antwort liegt bereit, du gibst frei.</p>
-    <label class="feld"><span>Dein Name</span><input id="w-name" value="${esc(S.einst.name || '')}"></label>
-    <label class="feld"><span>Startpaket (aus dem Chat, optional)</span><textarea id="w-paket" style="min-height:70px" placeholder="Code einfügen"></textarea></label>
-    <label class="feld"><span>Anthropic API-Schlüssel (optional, später unter •••)</span><input id="w-key" type="password" placeholder="sk-ant-…" autocomplete="off"></label>
-    <div class="knoepfe"><button class="knopf ja" id="w-ok">Los geht's</button></div>
-    <p class="hinweis" style="margin-top:12px">Tipp: In Safari auf Teilen → „Zum Home-Bildschirm“, dann startet klaudi wie eine App. Achtung: Die Daten der Home-Bildschirm-App sind getrennt von Safari, richte klaudi also erst dort ein.</p>`);
-  $('#w-ok').onclick = async () => {
-    S.einst = await einstellungenSpeichern({ ...S.einst, name: $('#w-name').value.trim() || S.einst.name || '', apiKey: $('#w-key').value.trim() || S.einst.apiKey || '', rolle: S.einst.rolle || 'planer', eingerichtet: true });
-    const code = $('#w-paket').value.trim();
-    if (code) await startpaketLaden(code); else { blattZu(); render(); }
+function anmeldeBlatt() {
+  const server = S.einst.server || SERVER;
+  blatt(`<h2>Bei klaudi anmelden</h2>
+    <p>Mit deinem Passwort siehst du auf jedem Gerät dieselben Projekte, Kontakte und Nachrichten.</p>
+    <label class="feld" ${SERVER ? 'hidden' : ''}><span>Server-Adresse</span><input id="a-server" value="${esc(server)}" placeholder="https://klaudi.<name>.workers.dev" autocapitalize="off" autocorrect="off"></label>
+    <label class="feld"><span>Passwort</span><input id="a-pw" type="password" autocomplete="current-password"></label>
+    <p id="a-fehler" class="hinweis warn" hidden></p>
+    <div class="knoepfe"><button class="knopf ja" id="a-ok">Anmelden</button></div>
+    <div class="knoepfe"><button class="knopf klein" id="a-lokal">Ohne Server nur auf diesem Gerät nutzen</button></div>
+    <p class="hinweis" style="margin-top:12px">Tipp: In Safari auf Teilen → „Zum Home-Bildschirm“, dann startet klaudi wie eine App. Melde dich dann in der App an, Safari und App haben getrennte Speicher.</p>`);
+  $('#a-ok').onclick = async () => {
+    const b = $('#a-ok'); b.disabled = true; b.textContent = 'Melde an …';
+    const srv = ($('#a-server').value.trim() || SERVER).replace(/\/$/, '');
+    try {
+      const d = await anmelden(srv, $('#a-pw').value, geraetName());
+      S.einst = await einstellungenSpeichern({ ...S.einst, server: srv, token: d.token, claudeServer: d.claude, whatsapp: d.whatsapp, letzterSync: 0, syncDb: '', eingerichtet: true, nurLokal: false });
+      await allesVormerken(); // was schon auf diesem Gerät liegt, kommt mit auf den Server
+      blattZu();
+      await synchronisieren(true);
+      if (!S.projekte.length) startpaketBlatt();
+    } catch (err) {
+      const f = $('#a-fehler'); f.hidden = false; f.textContent = err.message;
+      b.disabled = false; b.textContent = 'Anmelden';
+    }
   };
+  $('#a-lokal').onclick = async () => { await einstellungenSpeichern({ ...S.einst, eingerichtet: true, nurLokal: true }); S.einst = await einstellungen(); blattZu(); einstellungenBlatt(); };
 }
 
-// ---------- Stufe 2: Abruf vom eigenen Server (WhatsApp Business API) ----------
+function startpaketBlatt() {
+  blatt(kopfBlatt('Startpaket') + `<p>Noch keine Projekte. Füge dein Startpaket aus dem Chat ein, dann stehen Projekte, Kontakte und Termine sofort auf allen Geräten.</p>
+    <label class="feld"><span>Startpaket</span><textarea id="sp-code" style="min-height:90px" placeholder="Code einfügen"></textarea></label>
+    <div class="knoepfe"><button class="knopf ja" id="sp-ok">Laden</button></div>`);
+  $('#sp-ok').onclick = () => startpaketLaden($('#sp-code').value);
+}
+
+function geraetName() {
+  const ua = navigator.userAgent;
+  return /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Mac/.test(ua) ? 'Mac' : /Android/.test(ua) ? 'Android' : 'Browser';
+}
+
+// ---------- Abgleich mit dem Server ----------
+let syncTimer, syncLaeuft = false, syncNochmal = false;
+function planeSync() { clearTimeout(syncTimer); syncTimer = setTimeout(() => synchronisieren(), 1500); }
+async function anwenden(a) {
+  if (a.s === 'einstellungen') {
+    if (a.geloescht || !a.obj) return;
+    S.einst = await einstellungenSpeichern(lokalBehalten(S.einst, a.obj));
+    return;
+  }
+  if (a.geloescht) { await db.loesche(a.s, a.id); S[a.s] = S[a.s].filter(x => x.id !== a.id); return; }
+  await db.speichere(a.s, a.obj);
+  const i = S[a.s].findIndex(x => x.id === a.id);
+  if (i >= 0) S[a.s][i] = a.obj; else S[a.s].push(a.obj);
+}
+async function synchronisieren(laut = false) {
+  if (!verbunden()) return;
+  if (syncLaeuft) { syncNochmal = true; return; }
+  syncLaeuft = true;
+  try {
+    const r = await abgleichen(S.einst, anwenden);
+    S.einst = await einstellungenSpeichern({ ...S.einst, letzterSync: r.stand, syncDb: r.db, syncZeit: Date.now() });
+    if (r.empfangen && $('#blatt').hidden) render(); else if (r.empfangen) { zeichneZahl(); }
+    if (laut) toast(r.empfangen || r.hochgeladen ? `Abgeglichen (${r.hochgeladen} hoch, ${r.empfangen} runter).` : 'Alles aktuell.');
+    if (kiBereit()) neueNachrichtenEinordnen().catch(() => {});
+  } catch (err) {
+    if (err.abgemeldet) { S.einst = await einstellungenSpeichern({ ...S.einst, token: '' }); anmeldeBlatt(); }
+    else if (laut) toast(err.message, 4000);
+  }
+  syncLaeuft = false;
+  if (syncNochmal) { syncNochmal = false; planeSync(); }
+}
+setInterval(() => { if (document.visibilityState === 'visible') synchronisieren(); }, 30000);
+
+// ---------- WhatsApp direkt: der Server legt Nachrichten als Eingang ab, ein Gerät ordnet sie ein ----------
 async function worker(pfad, opt = {}) {
-  const r = await fetch(S.einst.workerUrl + pfad, { ...opt, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + (S.einst.workerToken || ''), ...(opt.headers || {}) } });
+  const r = await fetch(S.einst.server + pfad, { ...opt, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + (S.einst.token || ''), ...(opt.headers || {}) } });
   if (!r.ok) throw new Error(`Server ${r.status}: ${await r.text()}`);
   return r.json();
 }
-let abrufTimer;
-async function abrufen(laut = false) {
-  if (!S.einst.workerUrl) return;
-  try {
-    const seit = S.einst.letzterAbruf || 0;
-    const { nachrichten = [], stand } = await worker(`/api/eingang?seit=${seit}`);
-    const neu = [];
-    for (const n of nachrichten) {
-      const id = 'wa_' + n.id;
-      if (S.eingang.some(e => e.id === id)) continue;
-      const tel = String(n.von || '').replace(/\D/g, '');
-      const k = S.kontakte.find(x => x.tel && String(x.tel).replace(/\D/g, '').replace(/^0+/, '').endsWith(tel.slice(-9)));
-      const e = { id, richtung: 'ein', kanal: n.kanal || 'wa', von: k?.name || n.name || '+' + tel, tel: '+' + tel, kontaktId: k?.id || '', projektId: '', text: n.text || '', fotos: n.fotos || [], zeit: new Date(n.zeit).toISOString(), status: 'neu' };
-      await speichern('eingang', e); neu.push(e);
-    }
-    S.einst = await einstellungenSpeichern({ ...S.einst, letzterAbruf: stand || Date.now() });
-    if (neu.length) { render(); toast(`${neu.length} neue Nachricht${neu.length > 1 ? 'en' : ''}.`); for (const e of neu) await einordnen(e); }
-    else if (laut) toast('Keine neuen Nachrichten.');
-  } catch (err) { if (laut) toast(err.message, 5000); }
+const fremdGenommen = new Set();
+async function neueNachrichtenEinordnen() {
+  const neu = S.eingang.filter(e => e.roh && e.status === 'neu' && !S.laeuft.has(e.id) && !fremdGenommen.has(e.id));
+  if (!neu.length) return;
+  let meine = 0;
+  for (const e of neu) {
+    if (!(await nehmen(S.einst, e.id).catch(() => false))) { fremdGenommen.add(e.id); continue; }
+    const tel = String(e.tel || '').replace(/\D/g, '');
+    const k = tel.length >= 6 && S.kontakte.find(x => x.tel && String(x.tel).replace(/\D/g, '').replace(/^0+/, '').endsWith(tel.slice(-9)));
+    if (k) { e.kontaktId = k.id; e.von = k.name; }
+    e.roh = false;
+    await speichern('eingang', e);
+    meine++;
+    einordnen(e);
+  }
+  if (meine) toast(`${meine} neue Nachricht${meine > 1 ? 'en' : ''}.`);
 }
-function starteAbruf() {
-  clearInterval(abrufTimer);
-  if (!S.einst.workerUrl) return;
-  abrufen();
-  abrufTimer = setInterval(() => { if (document.visibilityState === 'visible') abrufen(); }, 60000);
-}
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') abrufen(); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') synchronisieren(); });
 
 // ---------- Ereignisse ----------
 document.querySelectorAll('.tab').forEach(b => b.onclick = () => { S.tab = b.dataset.tab; S.ansicht = null; S.suche = ''; render(); inhalt.scrollTop = 0; });
@@ -813,7 +888,7 @@ function korrigieren(e, i) {
   $('#k-ok').onclick = async () => {
     erkennung?.stop();
     const anw = $('#k-text').value.trim(); if (!anw) return zurueck();
-    if (!S.einst.apiKey) { toast('Für Korrekturen per Sprache wird der API-Schlüssel gebraucht.'); return; }
+    if (!kiBereit()) { toast('Für Korrekturen bitte am Server anmelden.'); return; }
     $('#k-ok').disabled = true; $('#k-ok').innerHTML = '<span class="denkt" style="padding:0"><i></i></span>';
     try { x.text = await ueberarbeiten(S.einst, daten(), x, anw, e); x.korrekturen = [...(x.korrekturen || []), anw]; await speichern('eingang', e); }
     catch (err) { toast(fehlerText(err), 5000); }
@@ -827,9 +902,9 @@ async function start() {
   render();
   const q = new URLSearchParams(location.search);
   if (q.get('paket')) { await startpaketLaden(q.get('paket')); history.replaceState(null, '', location.pathname); }
-  else if (!S.einst.eingerichtet) willkommen();
+  else if (!S.einst.eingerichtet || (!verbunden() && (S.einst.server || SERVER) && !S.einst.nurLokal)) anmeldeBlatt();
+  await synchronisieren();
   if (q.get('text')) { erfassen({ kanal: q.get('kanal') || 'wa', text: q.get('text'), von: q.get('von') || '' }); history.replaceState(null, '', location.pathname); }
-  starteAbruf();
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 }
 start();

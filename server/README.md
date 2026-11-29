@@ -1,47 +1,55 @@
-# klaudi-Server (WhatsApp direkt)
+# klaudi-Server
 
-Kleiner Cloudflare Worker zwischen der WhatsApp Business Cloud API und der klaudi-App.
+Cloudflare Worker mit D1-Datenbank. Er sorgt dafür, dass jedes Gerät, auf dem du dich anmeldest, denselben Stand hat.
 
-- Meta schickt jede eingehende WhatsApp-Nachricht an `/webhook`. Der Server prüft die Signatur und puffert die Nachricht 30 Tage.
-- Die App holt neue Nachrichten über `/api/eingang` ab (beim Öffnen und jede Minute, solange sie offen ist).
-- Nach deiner Freigabe sendet die App die Antwort über `/api/senden`.
-- Alle Schlüssel liegen nur im Worker, nicht auf dem iPhone und nicht im Code.
+- **Anmeldung:** ein Passwort (`APP_PASSWORT`), jedes Gerät bekommt einen eigenen Sitzungsschlüssel (400 Tage gültig, „Abmelden“ macht ihn ungültig). Nach 10 Fehlversuchen ist die IP 15 Minuten gesperrt.
+- **Sync:** Projekte, Kontakte, Eingang, Termine, Aufgaben und Einstellungen. Die letzte Änderung gewinnt. Offline-Änderungen werden nachgereicht. Fotos werden in Stücke geteilt gespeichert.
+- **Claude:** Die App fragt über `/claude/v1/messages` an, der Server hängt den Anthropic-Schlüssel an. Der Schlüssel liegt nur hier, nie auf dem Gerät.
+- **WhatsApp (optional):** Meta schickt Nachrichten an `/webhook`, der Server legt sie direkt als Eingang ab. Sie erscheinen auf allen Geräten, ein Gerät ordnet sie mit Claude ein. Antworten gehen über `/api/senden`.
 
-## Grenzen
+## Einrichtung (einmalig, ohne Terminal)
 
-- Eine private WhatsApp-Nummer lässt sich nicht anbinden. Es braucht eine Nummer auf der WhatsApp Business Platform (neu, oder eine WhatsApp-Business-App-Nummer im Coexistence-Modus).
-- Freie Antworten gehen nur innerhalb von 24 Stunden nach der letzten Nachricht des Kunden. Danach öffnet klaudi den Chat in WhatsApp oder es braucht eine freigegebene Vorlage.
-- Sprachnachrichten kommen als Hinweis an, nicht als Text.
+### 1. Cloudflare-Konto
+1. Konto auf dash.cloudflare.com anlegen (kostenlos).
+2. Links **Workers & Pages** einmal öffnen, damit die Adresse `<name>.workers.dev` angelegt wird.
+3. **Account-ID** kopieren: steht auf der Übersichtsseite rechts unten (oder in der Adresszeile nach `dash.cloudflare.com/`).
+4. **API-Token** anlegen: Profil (oben rechts) → API Tokens → Create Token → Vorlage **„Edit Cloudflare Workers“** → bei Permissions eine Zeile hinzufügen: **Account · D1 · Edit** → Continue → Create. Token kopieren.
 
-## Einrichtung (einmalig, ca. 1 bis 2 Stunden)
+### 2. Secrets im GitHub-Repo
+github.com/mousso74/klaudi-app → Settings → Secrets and variables → Actions → **New repository secret**, viermal:
 
-### 1. Meta
-1. Unter business.facebook.com ein Business-Portfolio anlegen (falls nicht vorhanden).
-2. Unter developers.facebook.com eine App vom Typ „Business“ anlegen und das Produkt „WhatsApp“ hinzufügen.
-3. Unter WhatsApp → API-Setup die Telefonnummer hinzufügen und verifizieren. Die **Phone-Number-ID** notieren.
-4. Unter Business-Einstellungen → System-User einen System-User anlegen, der App zuweisen und ein **dauerhaftes Token** mit `whatsapp_business_messaging` und `whatsapp_business_management` erzeugen.
-5. Unter App-Einstellungen → Allgemein das **App-Geheimnis** notieren.
+| Name | Inhalt |
+|---|---|
+| `CLOUDFLARE_API_TOKEN` | das Token aus 1.4 |
+| `CLOUDFLARE_ACCOUNT_ID` | die Account-ID aus 1.3 |
+| `APP_PASSWORT` | dein Passwort für die App, mindestens 10 Zeichen |
+| `ANTHROPIC_API_KEY` | dein Anthropic-Schlüssel (`sk-ant-…`) |
 
-### 2. Cloudflare
-```bash
-cd server
-npm i -g wrangler          # oder npx wrangler …
-wrangler login
-wrangler kv namespace create KLAUDI   # id in wrangler.toml eintragen
-wrangler secret put WA_TOKEN
-wrangler secret put WA_PHONE_ID
-wrangler secret put APP_SECRET
-wrangler secret put VERIFY_TOKEN      # frei wählen
-wrangler secret put APP_TOKEN         # langer Zufallswert, z.B. openssl rand -hex 32
-wrangler deploy
-```
-Die Adresse lautet danach `https://klaudi.<dein-name>.workers.dev`.
+### 3. Starten
+Actions → **Server einrichten und aktualisieren** → Run workflow. Nach ca. 2 Minuten ist alles grün. Der Workflow legt die Datenbank an, veröffentlicht den Server, setzt die Secrets und trägt die Server-Adresse selbst in die App ein.
 
-### 3. Webhook bei Meta eintragen
-WhatsApp → Konfiguration → Webhook:
-- Callback-URL: `https://klaudi.<dein-name>.workers.dev/webhook`
+### 4. Anmelden
+App auf jedem Gerät öffnen (bei Bedarf einmal neu laden), Passwort eingeben. Fertig.
+
+Passwort oder Schlüssel ändern: Secret in GitHub ändern und den Workflow erneut starten.
+
+## WhatsApp direkt (Stufe 2)
+
+Zusätzlich die Secrets `WA_TOKEN`, `WA_PHONE_ID`, `APP_SECRET` und `VERIFY_TOKEN` (frei wählbar) anlegen und den Workflow erneut starten. Bei Meta unter WhatsApp → Konfiguration → Webhook:
+- Callback-URL: `https://klaudi.<name>.workers.dev/webhook`
 - Verifizierungstoken: der Wert von `VERIFY_TOKEN`
 - Feld `messages` abonnieren.
 
-### 4. App verbinden
-klaudi → ••• → Einstellungen → „WhatsApp direkt“: Server-Adresse und `APP_TOKEN` eintragen, speichern.
+Grenzen: Eine Nummer der WhatsApp-Business-App braucht den Coexistence-Modus. Freie Antworten gehen nur innerhalb von 24 Stunden nach der letzten Kundennachricht. Sprachnachrichten kommen als Hinweis an.
+
+## Kosten
+
+Cloudflare Workers und D1 im kostenlosen Plan: 100.000 Anfragen pro Tag, 5 Mio. gelesene und 100.000 geschriebene Zeilen pro Tag, 5 GB Speicher. Für eine Person mit mehreren Geräten reicht das deutlich.
+
+## Tests
+
+```bash
+npm ci
+npm test            # Server und End-to-End (braucht Playwright mit Chromium)
+npm run test:server # nur Server
+```

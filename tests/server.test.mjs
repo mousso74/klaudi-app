@@ -1,0 +1,170 @@
+// Server-Tests gegen den echten Worker (wrangler dev, lokale D1-Datenbank)
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { worker, attrappe, PASSWORT, ANTHROPIC_KEY, APP_SECRET, VERIFY_TOKEN, signatur, waNachricht } from './umgebung.mjs';
+
+let W, A;
+const ORIGIN = 'http://localhost:9999';
+before(async () => {
+  A = await attrappe();
+  W = await worker({ APP_PASSWORT: PASSWORT, ANTHROPIC_API_KEY: ANTHROPIC_KEY, APP_SECRET, VERIFY_TOKEN, WA_TOKEN: 'wa-token', WA_PHONE_ID: '555', ANTHROPIC_URL: A.url, GRAPH_URL: A.url });
+});
+after(async () => { await W?.stop(); await A?.stop(); });
+
+const anfrage = (pfad, { token, body, method, headers = {} } = {}) => fetch(W.url + pfad, {
+  method: method || (body ? 'POST' : 'GET'),
+  headers: { 'Content-Type': 'application/json', Origin: ORIGIN, ...(token ? { Authorization: 'Bearer ' + token } : {}), ...headers },
+  body: body ? JSON.stringify(body) : undefined
+});
+const json = async (pfad, opt) => { const r = await anfrage(pfad, opt); return { status: r.status, d: await r.json().catch(() => null), r }; };
+const login = async (geraet = 'Test') => (await json('/api/login', { body: { passwort: PASSWORT, geraet } })).d.token;
+
+test('Startseite und CORS', async () => {
+  const r = await fetch(W.url + '/', { headers: { Origin: ORIGIN } });
+  assert.equal(r.status, 200);
+  const o = await fetch(W.url + '/api/sync', { method: 'OPTIONS', headers: { Origin: ORIGIN, 'Access-Control-Request-Headers': 'authorization,content-type,x-klaudi-token' } });
+  assert.equal(o.headers.get('access-control-allow-origin'), ORIGIN);
+  assert.match(o.headers.get('access-control-allow-headers'), /x-klaudi-token/);
+  const fremd = await fetch(W.url + '/', { headers: { Origin: 'https://boese.example' } });
+  assert.notEqual(fremd.headers.get('access-control-allow-origin'), 'https://boese.example');
+});
+
+test('Anmeldung: falsches Passwort, richtiges Passwort, geschützte Pfade', async () => {
+  let x = await json('/api/login', { body: { passwort: 'falsch' }, headers: { 'CF-Connecting-IP': '10.0.0.1' } });
+  assert.equal(x.status, 401); assert.equal(x.d.fehler, 'Passwort falsch.');
+  x = await json('/api/status');
+  assert.equal(x.status, 401); assert.equal(x.d.abgemeldet, true);
+  x = await json('/api/status', { token: 'erfunden' });
+  assert.equal(x.status, 401);
+  x = await json('/api/login', { body: { passwort: PASSWORT, geraet: 'iPhone' } });
+  assert.equal(x.status, 200); assert.equal(x.d.token.length, 64); assert.equal(x.d.claude, true); assert.equal(x.d.whatsapp, true);
+  x = await json('/api/status', { token: x.d.token });
+  assert.equal(x.status, 200); assert.equal(x.d.version, 3);
+});
+
+test('Anmeldung: Sperre nach 10 Fehlversuchen je IP', async () => {
+  const ip = { 'CF-Connecting-IP': '10.9.9.9' };
+  for (let i = 0; i < 10; i++) assert.equal((await json('/api/login', { body: { passwort: 'x' + i }, headers: ip })).status, 401);
+  const x = await json('/api/login', { body: { passwort: PASSWORT }, headers: ip });
+  assert.equal(x.status, 429);
+  // andere IP ist nicht betroffen
+  assert.equal((await json('/api/login', { body: { passwort: PASSWORT }, headers: { 'CF-Connecting-IP': '10.9.9.8' } })).status, 200);
+});
+
+test('Abmelden macht den Sitzungsschlüssel ungültig', async () => {
+  const t = await login();
+  assert.equal((await json('/api/status', { token: t })).status, 200);
+  assert.equal((await json('/api/logout', { token: t, body: {} })).status, 200);
+  assert.equal((await json('/api/status', { token: t })).status, 401);
+});
+
+test('Sync: zwei Geräte, letzte Änderung gewinnt, eigene Änderungen kommen nicht zurück', async () => {
+  const a = await login('A'), b = await login('B');
+  const start = (await json('/api/sync?seit=0', { token: b })).d;
+  const stand0 = start.stand;
+  let x = await json('/api/sync', { token: a, body: { aenderungen: [{ s: 'projekte', id: 'p1', t: 1000, obj: { id: 'p1', name: 'Eins' } }, { s: 'kontakte', id: 'k1', t: 1000, obj: { id: 'k1', name: 'K' } }, { s: 'boese', id: 'x', t: 1, obj: {} }] } });
+  assert.equal(x.d.uebernommen, 2); assert.deepEqual(x.d.abgelehnt, []);
+  // A bekommt eigene Änderungen nicht zurück, B schon
+  const beiA = (await json('/api/sync?seit=' + stand0, { token: a })).d;
+  assert.equal(beiA.aenderungen.length, 0); assert.ok(beiA.stand > stand0);
+  const beiB = (await json('/api/sync?seit=' + stand0, { token: b })).d;
+  assert.deepEqual(beiB.aenderungen.map(e => e.id).sort(), ['k1', 'p1']);
+  assert.equal(beiB.mehr, false); assert.ok(beiB.db);
+  // ältere Fassung wird abgelehnt, Server schickt seine aktuelle zurück
+  x = await json('/api/sync', { token: b, body: { aenderungen: [{ s: 'projekte', id: 'p1', t: 900, obj: { id: 'p1', name: 'Alt' } }] } });
+  assert.equal(x.d.uebernommen, 0); assert.equal(x.d.abgelehnt[0].obj.name, 'Eins');
+  // neuere Fassung gewinnt
+  x = await json('/api/sync', { token: b, body: { aenderungen: [{ s: 'projekte', id: 'p1', t: 2000, obj: { id: 'p1', name: 'Zwei' } }] } });
+  assert.equal(x.d.uebernommen, 1);
+  const n = (await json('/api/sync?seit=' + beiA.stand, { token: a })).d;
+  assert.equal(n.aenderungen.length, 1); assert.equal(n.aenderungen[0].obj.name, 'Zwei');
+  // Löschen
+  await json('/api/sync', { token: a, body: { aenderungen: [{ s: 'kontakte', id: 'k1', t: 3000, geloescht: true, obj: null }] } });
+  const l = (await json('/api/sync?seit=' + beiB.stand, { token: b })).d;
+  const k = l.aenderungen.find(e => e.id === 'k1');
+  assert.equal(k.geloescht, true); assert.equal(k.obj, null);
+});
+
+test('Sync: große Einträge (Fotos) werden gestückelt und vollständig geliefert', async () => {
+  const a = await login('A'), b = await login('B');
+  const stand0 = (await json('/api/sync?seit=0', { token: b })).d;
+  let stand = stand0.stand; while ((await json('/api/sync?seit=' + stand, { token: b })).d.mehr) stand = (await json('/api/sync?seit=' + stand, { token: b })).d.stand;
+  const foto = 'data:image/jpeg;base64,' + 'A'.repeat(1_700_000);
+  const x = await json('/api/sync', { token: a, body: { aenderungen: [{ s: 'eingang', id: 'e_foto', t: Date.now(), obj: { id: 'e_foto', fotos: [foto, foto] } }] } });
+  assert.equal(x.d.uebernommen, 1);
+  const d = (await json('/api/sync?seit=' + stand, { token: b })).d;
+  const e = d.aenderungen.find(z => z.id === 'e_foto');
+  assert.equal(e.obj.fotos.length, 2); assert.equal(e.obj.fotos[1], foto);
+  // Überschreiben mit kleinem Inhalt entfernt die Stücke
+  await json('/api/sync', { token: a, body: { aenderungen: [{ s: 'eingang', id: 'e_foto', t: Date.now() + 1, obj: { id: 'e_foto', fotos: [] } }] } });
+  const d2 = (await json('/api/sync?seit=' + d.stand, { token: b })).d;
+  assert.deepEqual(d2.aenderungen.find(z => z.id === 'e_foto').obj.fotos, []);
+});
+
+test('Sync: seitenweises Abholen liefert alles lückenlos', async () => {
+  const a = await login('A'), b = await login('B');
+  let stand = 0, mehr = true;
+  while (mehr) { const d = (await json('/api/sync?seit=' + stand, { token: b })).d; stand = d.stand; mehr = d.mehr; }
+  const viele = Array.from({ length: 450 }, (_, i) => ({ s: 'aufgaben', id: 'a' + i, t: 5000, obj: { id: 'a' + i, text: 'Aufgabe ' + i } }));
+  assert.equal((await json('/api/sync', { token: a, body: { aenderungen: viele } })).d.uebernommen, 450);
+  const ids = new Set(); let seiten = 0; mehr = true;
+  while (mehr) { const d = (await json('/api/sync?seit=' + stand, { token: b })).d; d.aenderungen.forEach(e => ids.add(e.id)); stand = d.stand; mehr = d.mehr; seiten++; }
+  assert.equal(ids.size, 450); assert.ok(seiten >= 3);
+});
+
+test('Claude-Weiterleitung: Schlüssel kommt vom Server, nur Messages-API erlaubt', async () => {
+  const t = await login();
+  A.claudeAntwort = () => 'hallo';
+  const r = await anfrage('/claude/v1/messages', { headers: { 'x-klaudi-token': t, Authorization: 'Bearer ueber-server', 'anthropic-version': '2026-10-21', 'anthropic-beta': 'server-side-fallback-2026-07-01' }, body: { model: 'claude-opus-5-5', max_tokens: 10, messages: [{ role: 'user', content: 'hi' }] } });
+  assert.equal(r.status, 200);
+  assert.equal(r.headers.get('access-control-allow-origin'), ORIGIN);
+  const d = await r.json(); assert.equal(d.content[0].text, 'hallo');
+  const up = A.claude.at(-1);
+  assert.equal(up.headers['x-api-key'], ANTHROPIC_KEY);
+  assert.equal(up.headers['anthropic-beta'], 'server-side-fallback-2026-07-01');
+  assert.equal(up.headers['anthropic-version'], '2026-10-21');
+  assert.equal(up.headers.authorization, undefined, 'Platzhalter-Authorization wird nicht weitergereicht');
+  assert.equal(up.body.model, 'claude-opus-5-5');
+  assert.equal((await anfrage('/claude/v1/models', { token: t, body: {} })).status, 404);
+  assert.equal((await anfrage('/claude/v1/messages', { body: {} })).status, 401);
+});
+
+test('WhatsApp: Webhook prüft Signatur und legt Nachricht als Eingang ab (auch doppelt zugestellt nur einmal)', async () => {
+  const t = await login();
+  let stand = 0, mehr = true;
+  while (mehr) { const d = (await json('/api/sync?seit=' + stand, { token: t })).d; stand = d.stand; mehr = d.mehr; }
+  assert.equal((await fetch(W.url + `/webhook?hub.mode=subscribe&hub.verify_token=${VERIFY_TOKEN}&hub.challenge=42`)).status, 200);
+  assert.equal((await fetch(W.url + '/webhook?hub.mode=subscribe&hub.verify_token=falsch&hub.challenge=42')).status, 403);
+  const body = waNachricht({ id: 'wamid.1', von: '491701234567', name: 'Erika', text: 'Kabel liegt' });
+  assert.equal((await fetch(W.url + '/webhook', { method: 'POST', body, headers: { 'x-hub-signature-256': 'sha256=00' } })).status, 401);
+  for (let i = 0; i < 2; i++) assert.equal((await fetch(W.url + '/webhook', { method: 'POST', body, headers: { 'x-hub-signature-256': signatur(body) } })).status, 200);
+  const d = (await json('/api/sync?seit=' + stand, { token: t })).d;
+  const e = d.aenderungen.filter(z => z.id === 'wa_wamid.1');
+  assert.equal(e.length, 1);
+  assert.equal(e[0].obj.text, 'Kabel liegt'); assert.equal(e[0].obj.tel, '+491701234567'); assert.equal(e[0].obj.roh, true);
+  // Bildnachricht: Foto wird geladen
+  const bild = waNachricht({ id: 'wamid.2', von: '491701234567', name: 'Erika', text: 'Foto', bild: true });
+  await fetch(W.url + '/webhook', { method: 'POST', body: bild, headers: { 'x-hub-signature-256': signatur(bild) } });
+  const d2 = (await json('/api/sync?seit=' + d.stand, { token: t })).d;
+  const f = d2.aenderungen.find(z => z.id === 'wa_wamid.2');
+  assert.match(f.obj.fotos[0], /^data:image\/jpeg;base64,/);
+  assert.ok(f.obj.fotos[0].length > 1_000_000);
+});
+
+test('WhatsApp: nur ein Gerät übernimmt eine Nachricht', async () => {
+  const a = await login('A'), b = await login('B');
+  assert.equal((await json('/api/nehmen', { token: a, body: { id: 'wa_x' } })).d.ok, true);
+  assert.equal((await json('/api/nehmen', { token: b, body: { id: 'wa_x' } })).d.ok, false);
+  assert.equal((await json('/api/nehmen', { token: a, body: { id: 'wa_x' } })).d.ok, true);
+});
+
+test('WhatsApp senden über die Cloud API', async () => {
+  const t = await login();
+  const x = await json('/api/senden', { token: t, body: { an: '0170 1234567', text: 'Passt.' } });
+  assert.equal(x.status, 200); assert.ok(x.d.id);
+  const g = A.graph.at(-1);
+  assert.equal(g.url, '/v23.0/555/messages');
+  assert.equal(g.headers.authorization, 'Bearer wa-token');
+  assert.deepEqual(JSON.parse(g.body).to, '491701234567');
+  assert.equal((await json('/api/senden', { token: t, body: { an: '', text: '' } })).status, 400);
+});

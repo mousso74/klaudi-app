@@ -1,0 +1,262 @@
+// End-to-End: App in iPhone-Größe (Playwright), echter Worker, Attrappen für Claude und WhatsApp.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { worker, attrappe, appServer, PASSWORT, ANTHROPIC_KEY, APP_SECRET, VERIFY_TOKEN, signatur, waNachricht, startpaket } from './umgebung.mjs';
+
+const require = createRequire(import.meta.url);
+let pw;
+try { pw = require('playwright'); } catch { pw = require(require.resolve('playwright', { paths: [process.env.NODE_PATH || '', '/usr/lib/node_modules', '/usr/local/lib/node_modules'] })); }
+const { chromium, devices } = pw;
+
+const VORLAGE = {
+  projekt_id: 'p_a', neues_projekt: { name: '', adresse: '' }, kontakt_id: 'k_1', neuer_kontakt: { name: '', firma: '', rolle: '', tel: '', email: '' },
+  titel: 'Kabel verlegt · Alpha', zusammenfassung: 'Erika meldet: Kabel liegt, Abnahme kann kommen.', chip: 'Info', dringend: false,
+  entwuerfe: [{ kontakt_id: 'k_1', empfaenger: 'Erika Elektro', kanal: 'wa', betreff: '', text: 'Danke, passt. Abnahme wie geplant.' }],
+  termine: [], aufgaben: [], vermerke: [{ art: 'Info', text: 'Kabel verlegt' }]
+};
+
+let browser, W, A, APP, APP_LOKAL;
+before(async () => {
+  A = await attrappe();
+  A.claudeAntwort = () => VORLAGE;
+  W = await worker({ APP_PASSWORT: PASSWORT, ANTHROPIC_API_KEY: ANTHROPIC_KEY, APP_SECRET, VERIFY_TOKEN, WA_TOKEN: 'wa-token', WA_PHONE_ID: '555', ANTHROPIC_URL: A.url, GRAPH_URL: A.url, APP_ORIGIN: 'https://mousso74.github.io' });
+  APP = await appServer({ server: W.url });
+  APP_LOKAL = await appServer();
+  browser = await chromium.launch();
+});
+after(async () => { await browser?.close(); await APP?.stop(); await APP_LOKAL?.stop(); await W?.stop(); await A?.stop(); });
+
+async function geraet(url) {
+  const ctx = await browser.newContext({ ...devices['iPhone 14'], deviceScaleFactor: 1 });
+  const p = await ctx.newPage();
+  p.fehler = []; p.anfragen = [];
+  p.on('pageerror', e => p.fehler.push(e.message));
+  p.on('console', m => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) p.fehler.push(m.text()); });
+  p.on('dialog', d => d.accept());
+  p.on('request', r => p.anfragen.push({ url: r.url(), headers: r.headers() }));
+  await p.goto(url);
+  return { ctx, p };
+}
+const sichtbar = (p, sel, timeout = 8000) => p.locator(sel).first().waitFor({ state: 'visible', timeout });
+const text = (p, t, timeout = 8000) => p.getByText(t, { exact: false }).first().waitFor({ state: 'visible', timeout });
+const weg = (p, t, timeout = 8000) => p.waitForFunction(x => !document.querySelector('#inhalt').innerText.includes(x), t, { timeout });
+async function abgleichen(p) {
+  await p.click('#f-mehr');
+  await p.click('#blatt [data-m="sync"]');
+  await p.waitForFunction(() => /Abgeglichen|Alles aktuell/.test(document.querySelector('#toast').textContent) && !document.querySelector('#toast').hidden, null, { timeout: 10000 });
+  await p.waitForTimeout(300);
+}
+async function anmelden(p, passwort = PASSWORT) {
+  await sichtbar(p, '#a-pw');
+  assert.equal(await p.locator('#a-server').isVisible(), false, 'Server-Adresse ist fest eingestellt und bleibt verborgen');
+  await p.fill('#a-pw', passwort);
+  await p.click('#a-ok');
+}
+
+test('Zwei iPhones: Anmeldung, Startpaket, Sync, Löschen, WhatsApp, Claude über Server, Senden', async () => {
+  const a = await geraet(APP.url);
+  // falsches Passwort
+  await anmelden(a.p, 'falsch');
+  await a.p.waitForFunction(() => document.querySelector('#a-fehler')?.textContent === 'Passwort falsch.', null, { timeout: 5000 });
+  // richtig, leeres Konto → Startpaket
+  await a.p.fill('#a-pw', PASSWORT); await a.p.click('#a-ok');
+  await sichtbar(a.p, '#sp-code');
+  await a.p.fill('#sp-code', startpaket());
+  await a.p.click('#sp-ok');
+  await text(a.p, 'Testhaus Alpha');
+  await a.p.waitForTimeout(2500); // Hintergrund-Abgleich nach Änderung (1,5 s)
+
+  // Gerät B meldet sich an und hat sofort alles
+  const b = await geraet(APP.url);
+  await anmelden(b.p);
+  await text(b.p, 'Testhaus Alpha');
+  await text(b.p, 'Testhaus Beta');
+  assert.equal(await b.p.locator('#sp-code').isVisible().catch(() => false), false, 'B soll kein Startpaket verlangen');
+  // Einstellungen (Name, Signatur) kamen mit, Gerätedaten nicht
+  await b.p.click('#f-mehr'); await b.p.click('#blatt [data-m="einst"]');
+  assert.equal(await b.p.inputValue('#e-name'), 'Test Nutzer');
+  assert.equal(await b.p.inputValue('#e-sig'), 'Viele Grüße Test');
+  assert.equal(await b.p.locator('#e-key').count(), 0, 'kein API-Schlüssel-Feld, wenn angemeldet');
+  await b.p.click('#blatt [data-a="zu"]').catch(() => b.p.keyboard.press('Escape'));
+
+  // A legt Projekt an → B sieht es
+  await a.p.click('[data-a="neues-projekt"]');
+  await a.p.fill('#p-name', 'Testhaus Gamma'); await a.p.click('#p-ok');
+  await a.p.waitForTimeout(2500);
+  await abgleichen(b.p);
+  await b.p.click('[data-a="zurueck"]').catch(() => {});
+  await text(b.p, 'Testhaus Gamma');
+
+  // B ändert, A ändert danach dasselbe Projekt: spätere Änderung gewinnt überall
+  await b.p.click('#k-home');
+  await b.p.click('[data-a="projekt"][data-id]:has-text("Testhaus Gamma")');
+  await b.p.click('[data-a="projekt-bearbeiten"]');
+  await b.p.fill('#p-adresse', 'Adresse von B'); await b.p.click('#p-ok');
+  await b.p.waitForTimeout(2500);
+  await abgleichen(a.p);
+  await a.p.click('#k-home');
+  await a.p.click('[data-a="projekt"][data-id]:has-text("Testhaus Gamma")');
+  await text(a.p, 'Adresse von B');
+  await a.p.click('[data-a="projekt-bearbeiten"]');
+  await a.p.fill('#p-adresse', 'Adresse von A'); await a.p.click('#p-ok');
+  await a.p.waitForTimeout(2500);
+  await abgleichen(b.p);
+  await text(b.p, 'Adresse von A');
+
+  // B löscht das Projekt → bei A weg
+  await b.p.click('[data-a="projekt-bearbeiten"]');
+  await b.p.click('#p-weg');
+  await b.p.waitForTimeout(2500);
+  await a.p.click('#k-home');
+  await abgleichen(a.p);
+  await weg(a.p, 'Testhaus Gamma');
+
+  // WhatsApp-Nachricht kommt beim Server an (App beider Geräte offen)
+  const vorher = A.claude.length;
+  const body = waNachricht({ id: 'wamid.e2e1', von: '491701234567', name: 'Erika WA', text: 'Kabel liegt, Abnahme kann kommen.' });
+  const r = await fetch(W.url + '/webhook', { method: 'POST', body, headers: { 'x-hub-signature-256': signatur(body) } });
+  assert.equal(r.status, 200);
+  await Promise.all([abgleichen(a.p), abgleichen(b.p)]);
+  // genau ein Gerät ordnet ein
+  await new Promise(r => setTimeout(r, 2500));
+  assert.equal(A.claude.length - vorher, 1, 'genau ein Claude-Aufruf für die Nachricht');
+  const anfrage = A.claude.at(-1);
+  assert.equal(anfrage.headers['x-api-key'], ANTHROPIC_KEY, 'Schlüssel kommt vom Server');
+  assert.match(JSON.stringify(anfrage.body.messages), /Kabel liegt/);
+  // beide Geräte zeigen die Vorlage mit Entwurf
+  await abgleichen(a.p); await abgleichen(b.p);
+  for (const g of [a, b]) {
+    await text(g.p, 'Danke, passt. Abnahme wie geplant.');
+    await text(g.p, 'Erika Elektro'); // Kontakt über die Nummer erkannt
+  }
+  // Senden auf B → geht direkt über die WhatsApp Cloud API raus
+  const gVorher = A.graph.length;
+  await b.p.click('.karte [data-a="schnell"]');
+  await b.p.waitForFunction(() => /Gesendet/.test(document.querySelector('#toast').textContent), null, { timeout: 5000 });
+  const raus = A.graph.slice(gVorher).find(g => g.url.endsWith('/messages'));
+  assert.ok(raus, 'Nachricht an Cloud API');
+  assert.equal(JSON.parse(raus.body).to, '491701234567');
+  assert.equal(JSON.parse(raus.body).text.body, 'Danke, passt. Abnahme wie geplant.');
+  await b.p.waitForTimeout(2500);
+  await abgleichen(a.p);
+  await weg(a.p, 'Danke, passt. Abnahme wie geplant.');
+
+  // Kein Gerät hat je mit einem echten Schlüssel direkt bei Anthropic angefragt
+  for (const g of [a, b]) {
+    assert.equal(g.p.anfragen.filter(x => x.url.includes('api.anthropic.com')).length, 0);
+    assert.equal(g.p.anfragen.filter(x => JSON.stringify(x.headers).includes(ANTHROPIC_KEY)).length, 0);
+  }
+
+  // Abmelden auf B → Anmeldung erscheint, Sitzung ist ungültig
+  await b.p.click('#f-mehr'); await b.p.click('#blatt [data-m="einst"]');
+  await b.p.click('#e-abmelden');
+  await sichtbar(b.p, '#a-pw');
+
+  assert.deepEqual(a.p.fehler, [], 'Fehler auf A');
+  assert.deepEqual(b.p.fehler, [], 'Fehler auf B');
+  await a.ctx.close(); await b.ctx.close();
+});
+
+test('Ohne Server: lokal mit eigenem Schlüssel, Eingang ordnen, per WhatsApp-Link senden', async () => {
+  const { ctx, p } = await geraet(APP_LOKAL.url);
+  const anth = [];
+  await p.route('https://api.anthropic.com/**', async r => {
+    const req = r.request();
+    if (req.method() === 'OPTIONS') return r.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': 'POST' } });
+    anth.push({ headers: req.headers(), body: JSON.parse(req.postData() || '{}') });
+    const v = { ...VORLAGE, projekt_id: '', kontakt_id: '', neues_projekt: { name: 'Heizung Berger', adresse: '' }, neuer_kontakt: { name: 'Gisela Berger', firma: '', rolle: 'Kunde', tel: '0171 7654321', email: '' },
+      entwuerfe: [{ kontakt_id: '', empfaenger: 'Gisela Berger', kanal: 'wa', betreff: '', text: 'Hallo Frau Berger, Donnerstag 8 Uhr?' }] };
+    await r.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' }, body: JSON.stringify({ id: 'm', type: 'message', role: 'assistant', model: 'claude-opus-5-5', stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify(v) }], usage: { input_tokens: 1, output_tokens: 1 } }) });
+  });
+  await sichtbar(p, '#a-server'); // ohne feste Adresse ist das Feld sichtbar
+  await p.click('#a-lokal');
+  await sichtbar(p, '#e-key');
+  await p.fill('#e-name', 'Lokal Nutzer'); await p.fill('#e-key', 'sk-ant-lokal-test');
+  await p.click('#e-ok');
+  await p.click('#f-mehr'); await p.click('#blatt [data-m="neu"]');
+  await p.fill('#f-von', 'Gisela Berger'); await p.fill('#f-text', 'Die Heizung tropft wieder.');
+  await p.click('[data-a="f-speichern"]');
+  await text(p, 'Hallo Frau Berger, Donnerstag 8 Uhr?');
+  assert.equal(anth.length, 1, JSON.stringify(anth.map(x => x.headers)));
+  assert.ok(anth[0].headers['x-api-key'] === 'sk-ant-lokal-test' || anth[0].headers.authorization === 'Bearer sk-ant-lokal-test');
+  assert.equal(anth[0].body.model, 'claude-opus-5-5');
+  await ctx.route('https://wa.me/**', r => r.fulfill({ status: 200, contentType: 'text/html', body: 'wa' }));
+  const neu = ctx.waitForEvent('page', { timeout: 5000 });
+  await p.click('.karte [data-a="schnell"]');
+  const wa = await neu;
+  await wa.waitForLoadState();
+  assert.match(wa.url(), /wa\.me\/491717654321/);
+  await p.waitForTimeout(500);
+  await text(p, 'Heizung Berger'); // Projekt wurde angelegt
+  // Neu laden: Daten bleiben (IndexedDB)
+  await p.reload();
+  await text(p, 'Heizung Berger');
+  assert.equal(await p.locator('#a-pw').isVisible().catch(() => false), false, 'nach Einrichtung keine Anmeldung');
+  assert.deepEqual(p.fehler, []);
+  await ctx.close();
+});
+
+test('Alle Ansichten rendern ohne Fehler (Projekte, Projekt, Kontakte, Kalender, Einstellungen)', async () => {
+  const { ctx, p } = await geraet(APP_LOKAL.url);
+  await p.click('#a-lokal');
+  await p.click('#e-demo').catch(async () => { await p.click('#f-mehr'); await p.click('#blatt [data-m="einst"]'); await p.click('#e-demo'); });
+  await p.waitForTimeout(500);
+  await p.click('[data-a="projekt"]');
+  await p.waitForTimeout(200);
+  for (const tab of ['kontakte', 'kalender', 'projekte']) { await p.click(`.tab[data-tab="${tab}"]`); await p.waitForTimeout(200); }
+  await p.click('.tab[data-tab="kontakte"]'); await p.click('[data-a="kontakt"]'); await p.waitForTimeout(200);
+  await p.click('#f-mehr'); await p.click('#blatt [data-m="einst"]'); await sichtbar(p, '#e-name');
+  // keine horizontale Scrollleiste auf iPhone-Breite
+  const breit = await p.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  assert.ok(breit <= 0, 'kein horizontales Scrollen: ' + breit);
+  assert.deepEqual(p.fehler, []);
+  await ctx.close();
+});
+
+test('Offline: Änderung ohne Netz wird nachgereicht, Anmeldung bleibt nach Neustart', async () => {
+  const a = await geraet(APP.url);
+  await anmelden(a.p);
+  await text(a.p, 'Testhaus Alpha');
+  await a.p.waitForTimeout(1000);
+  await a.ctx.setOffline(true);
+  await a.p.click('#k-home');
+  await a.p.click('[data-a="neues-projekt"]');
+  await a.p.fill('#p-name', 'Offline Delta'); await a.p.click('#p-ok');
+  await a.p.waitForTimeout(2500); // Abgleich scheitert still
+  await a.ctx.setOffline(false);
+  await a.p.reload(); // App neu geöffnet: bleibt angemeldet, Warteschlange wird abgearbeitet
+  await text(a.p, 'Offline Delta');
+  assert.equal(await a.p.locator('#a-pw').isVisible().catch(() => false), false, 'nach Neustart weiter angemeldet');
+  await a.p.waitForTimeout(1500);
+  const b = await geraet(APP.url);
+  await anmelden(b.p);
+  await text(b.p, 'Offline Delta');
+  assert.deepEqual(a.p.fehler.filter(f => !/fetch|Failed/.test(f)), []);
+  assert.deepEqual(b.p.fehler, []);
+  await a.ctx.close(); await b.ctx.close();
+});
+
+test('Bestehende Installation mit eigenem Schlüssel wird nach dem Update zur Anmeldung geführt, Daten kommen mit', async () => {
+  const { ctx, p } = await geraet(APP.url);
+  await sichtbar(p, '#a-pw');
+  // Zustand einer älteren Version simulieren: eingerichtet, eigener Schlüssel, ein lokales Projekt
+  await p.evaluate(async () => {
+    const m = await import('/js/db.js');
+    await m.einstellungenSpeichern({ eingerichtet: true, apiKey: 'sk-ant-alt', name: 'Alt' });
+    await m.db.speichere('projekte', { id: 'p_lokal_alt', name: 'Lokales Altprojekt', status: 'läuft', beteiligte: [], vermerke: [] });
+  });
+  await p.reload();
+  await anmelden(p);
+  await text(p, 'Lokales Altprojekt');
+  await text(p, 'Testhaus Alpha'); // Serverdaten kommen dazu
+  await p.waitForTimeout(500);
+  const b = await geraet(APP.url);
+  await anmelden(b.p);
+  await text(b.p, 'Lokales Altprojekt'); // lokales Projekt ist jetzt auch auf dem Server
+  // der Name vom Server („Test Nutzer“) wird nicht vom alten Gerät überschrieben
+  await b.p.click('#f-mehr'); await b.p.click('#blatt [data-m="einst"]');
+  assert.equal(await b.p.inputValue('#e-name'), 'Test Nutzer');
+  assert.deepEqual(p.fehler, []); assert.deepEqual(b.p.fehler, []);
+  await ctx.close(); await b.ctx.close();
+});

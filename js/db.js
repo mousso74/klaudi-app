@@ -1,6 +1,6 @@
 // Kleine Datenschicht über IndexedDB. Jede Sammlung ist ein Object Store mit `id`.
 const DB_NAME = 'klaudi';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 export const SAMMLUNGEN = ['projekte', 'kontakte', 'eingang', 'termine', 'aufgaben', 'einstellungen'];
 
 let dbPromise;
@@ -10,7 +10,7 @@ function oeffnen() {
       const req = indexedDB.open(DB_NAME, DB_VERSION);
       req.onupgradeneeded = () => {
         const db = req.result;
-        for (const s of SAMMLUNGEN) if (!db.objectStoreNames.contains(s)) db.createObjectStore(s, { keyPath: 'id' });
+        for (const s of [...SAMMLUNGEN, 'warteschlange']) if (!db.objectStoreNames.contains(s)) db.createObjectStore(s, { keyPath: 'id' });
       };
       req.onsuccess = () => ok(req.result);
       req.onerror = () => fehler(req.error);
@@ -63,7 +63,7 @@ export const neueId = (praefix = '') => praefix + Date.now().toString(36) + Math
 export async function exportieren({ mitSchluessel = false } = {}) {
   const daten = {};
   for (const s of SAMMLUNGEN) daten[s] = await db.alle(s);
-  if (!mitSchluessel) daten.einstellungen = daten.einstellungen.map(e => ({ ...e, apiKey: undefined, workerToken: undefined }));
+  if (!mitSchluessel) daten.einstellungen = daten.einstellungen.map(e => ({ ...e, apiKey: undefined, workerToken: undefined, token: undefined }));
   return { app: 'klaudi', version: 1, exportiert: new Date().toISOString(), daten };
 }
 

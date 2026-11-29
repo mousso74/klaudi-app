@@ -1,0 +1,13 @@
+{
+  "name": "klaudi-app",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test --test-concurrency=1 tests/*.test.mjs",
+    "test:server": "node --test tests/server.test.mjs",
+    "test:e2e": "node --test tests/e2e.test.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "4.40.0"
+  }
+}

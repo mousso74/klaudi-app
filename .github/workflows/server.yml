@@ -1,0 +1,110 @@
+name: Server einrichten und aktualisieren
+# Startet von Hand (Actions → „Server einrichten und aktualisieren“ → Run workflow)
+# und automatisch, wenn sich der Server-Code ändert.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['server/**', '.github/workflows/server.yml']
+
+permissions:
+  contents: write
+  pages: write
+
+concurrency: server-deploy
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run test:server
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      APP_PASSWORT: ${{ secrets.APP_PASSWORT }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      WA_TOKEN: ${{ secrets.WA_TOKEN }}
+      WA_PHONE_ID: ${{ secrets.WA_PHONE_ID }}
+      APP_SECRET: ${{ secrets.APP_SECRET }}
+      VERIFY_TOKEN: ${{ secrets.VERIFY_TOKEN }}
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+
+      - name: Secrets prüfen
+        run: |
+          fehlt=""
+          for n in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID APP_PASSWORT ANTHROPIC_API_KEY; do
+            [ -z "${!n}" ] && fehlt="$fehlt $n"
+          done
+          if [ -n "$fehlt" ]; then
+            echo "::error::Diese Secrets fehlen unter Settings → Secrets and variables → Actions:$fehlt"
+            exit 1
+          fi
+          if [ ${#APP_PASSWORT} -lt 10 ]; then echo "::error::APP_PASSWORT bitte mindestens 10 Zeichen."; exit 1; fi
+
+      - name: Datenbank anlegen oder finden
+        working-directory: server
+        run: |
+          id=$(npx wrangler d1 list --json | jq -r '.[] | select(.name=="klaudi") | .uuid')
+          if [ -z "$id" ]; then
+            npx wrangler d1 create klaudi --location weur
+            git checkout -- wrangler.toml   # wrangler schreibt beim Anlegen evtl. selbst in die Konfiguration
+            id=$(npx wrangler d1 list --json | jq -r '.[] | select(.name=="klaudi") | .uuid')
+          fi
+          [ -z "$id" ] && { echo "::error::D1-Datenbank konnte nicht angelegt werden. Hat das API-Token die Berechtigung D1 → Edit?"; exit 1; }
+          sed -i "s/^database_id = .*/database_id = \"$id\"/" wrangler.toml
+          echo "Datenbank: $id"
+
+      - name: Worker veröffentlichen
+        working-directory: server
+        run: |
+          npx wrangler deploy 2>&1 | tee deploy.log
+          url=$(grep -oE 'https://[a-zA-Z0-9.-]+\.workers\.dev' deploy.log | head -1)
+          [ -z "$url" ] && { echo "::error::Keine workers.dev-Adresse gefunden. Bitte im Cloudflare-Dashboard einmal „Workers & Pages“ öffnen, damit die Subdomain angelegt wird."; exit 1; }
+          echo "URL=$url" >> "$GITHUB_ENV"
+
+      - name: Secrets setzen
+        working-directory: server
+        run: |
+          jq -n --arg p "$APP_PASSWORT" --arg k "$ANTHROPIC_API_KEY" --arg wt "$WA_TOKEN" --arg wp "$WA_PHONE_ID" --arg as "$APP_SECRET" --arg vt "$VERIFY_TOKEN" \
+            '{APP_PASSWORT:$p, ANTHROPIC_API_KEY:$k, WA_TOKEN:$wt, WA_PHONE_ID:$wp, APP_SECRET:$as, VERIFY_TOKEN:$vt} | with_entries(select(.value != ""))' > secrets.json
+          npx wrangler secret bulk secrets.json
+          rm secrets.json
+
+      - name: Server prüfen
+        run: |
+          for i in 1 2 3 4 5 6; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "$URL/api/status") && [ "$code" = "401" ] && break
+            sleep 5
+          done
+          echo "Antwort /api/status ohne Anmeldung: $code (401 ist richtig)"
+          [ "$code" = "401" ] || { echo "::error::Server antwortet nicht wie erwartet."; exit 1; }
+
+      - name: Server-Adresse in die App eintragen
+        run: |
+          neu="export const SERVER = '$URL';"
+          if ! grep -qF "$neu" js/config.js; then
+            printf '%s\n%s\n' "// Adresse des klaudi-Servers (Cloudflare Worker). Wird vom Workflow eingetragen." "$neu" > js/config.js
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add js/config.js && git commit -m "Server-Adresse eintragen"
+            git push
+            gh api -X POST "repos/${{ github.repository }}/pages/builds" || true
+          fi
+          echo "### klaudi-Server läuft: $URL" >> "$GITHUB_STEP_SUMMARY"
+        env:
+          GH_TOKEN: ${{ github.token }}

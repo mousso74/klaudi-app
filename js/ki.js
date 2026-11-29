@@ -12,7 +12,11 @@ E-Mail geschäftlich: „Sehr geehrter Herr …,“ – Schluss „Mit herzliche
 Nichts versprechen, was nicht im Kalender oder in der Nachricht steht.`;
 
 function client(einst) {
-  if (!einst.apiKey) throw new Error('Kein API-Schlüssel hinterlegt. Bitte unter ••• → Einstellungen eintragen.');
+  // Angemeldet: Anfragen laufen über den eigenen Server, der Schlüssel liegt nur dort.
+  if (einst.server && einst.token) {
+    return new Anthropic({ apiKey: 'ueber-server', baseURL: einst.server + '/claude', defaultHeaders: { 'x-klaudi-token': einst.token }, dangerouslyAllowBrowser: true, maxRetries: 2, timeout: 120000 });
+  }
+  if (!einst.apiKey) throw new Error('Nicht angemeldet. Bitte unter ••• → Einstellungen anmelden.');
   return new Anthropic({ apiKey: einst.apiKey, dangerouslyAllowBrowser: true, maxRetries: 2, timeout: 120000 });
 }
 

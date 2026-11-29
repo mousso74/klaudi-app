@@ -1,12 +1,14 @@
 name = "klaudi"
 main = "src/index.js"
-compatibility_date = "2026-10-01"
+compatibility_date = "2025-09-24"
+workers_dev = true
 
 [vars]
 GRAPH_VERSION = "v23.0"
 APP_ORIGIN = "https://mousso74.github.io"
 
-# Vor dem ersten Deploy: `npx wrangler kv namespace create KLAUDI` und die ausgegebene id hier eintragen.
-[[kv_namespaces]]
-binding = "KLAUDI"
-id = "HIER_KV_ID_EINTRAGEN"
+# Die ID setzt der GitHub-Workflow beim Deployment automatisch ein.
+[[d1_databases]]
+binding = "DB"
+database_name = "klaudi"
+database_id = "00000000-0000-0000-0000-000000000000"

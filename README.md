@@ -16,12 +16,19 @@ Läuft als Web-App (PWA) über GitHub Pages: in Safari öffnen → Teilen → �
 - **Sprachnotiz** über das Mikrofon unten, **Fotos** über die Kamera.
 - Backup als Datei, Startpaket zum Einfügen.
 
-## Daten und Schlüssel
+## Konto und Geräte
 
-- Alle Daten liegen nur auf dem Gerät (IndexedDB). Im Repo stehen keine persönlichen Daten.
-- Der Anthropic-API-Schlüssel wird in der App eingegeben und bleibt auf dem Gerät. Anfragen gehen direkt vom iPhone an die Claude API.
-- Achtung iOS: Die Home-Bildschirm-App hat einen eigenen Speicher, getrennt von Safari.
+- Mit dem klaudi-Server (`server/`, Cloudflare Worker + D1) meldest du dich auf jedem Gerät mit deinem Passwort an und hast überall denselben Stand. Änderungen gleichen sich nach 1,5 Sekunden ab, beim Öffnen der App und alle 30 Sekunden. Offline-Änderungen werden nachgereicht.
+- Der Anthropic-Schlüssel liegt nur auf dem Server. Auf dem Gerät liegt nur ein Sitzungsschlüssel.
+- Einrichtung ohne Terminal: siehe [server/README.md](server/README.md).
+- Ohne Server läuft die App auch nur lokal mit eigenem Schlüssel.
+- Im Repo stehen keine persönlichen Daten. Projekte kommen per Startpaket.
+- iOS: Die Home-Bildschirm-App hat einen eigenen Speicher, getrennt von Safari. Einfach dort ebenfalls anmelden.
 
 ## Aufbau
 
 Kein Build-Schritt. `index.html`, `app.css`, `js/*.js`, `sw.js` (Offline), `vendor/anthropic.mjs` (gebündeltes `@anthropic-ai/sdk` 1.8.0).
+
+## Tests
+
+Vor jedem Release läuft die komplette Suite: `npm test` (Server gegen echten Worker mit lokaler D1, End-to-End mit zwei iPhones in Playwright, Attrappen für Claude und WhatsApp). GitHub Actions führt bei jedem Push die Servertests aus, der Server wird nur nach grünen Tests veröffentlicht.

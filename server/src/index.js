@@ -1,33 +1,63 @@
-// klaudi-Server: verbindet die WhatsApp Business Cloud API mit der klaudi-App.
-// Läuft als Cloudflare Worker. Nachrichten werden 30 Tage in KV gepuffert, bis die App sie abholt.
+// klaudi-Server (Cloudflare Worker + D1-Datenbank)
+// 1. Anmeldung mit Passwort → eigener Sitzungsschlüssel je Gerät
+// 2. Sync: Projekte, Kontakte, Eingang, Termine, Aufgaben und Einstellungen liegen hier und auf jedem Gerät
+// 3. Claude: Anfragen laufen über den Server, der API-Schlüssel liegt nur hier
+// 4. WhatsApp Business Cloud API: Webhook legt Nachrichten direkt als Eingang ab, Antworten gehen über /api/senden
 //
-// Secrets (wrangler secret put …):
-//   WA_TOKEN       Dauerhaftes Zugriffstoken (System-User) der Meta-App
-//   WA_PHONE_ID    Phone-Number-ID der WhatsApp-Nummer
-//   APP_SECRET     App-Geheimnis der Meta-App (prüft die Signatur der Webhooks)
-//   VERIFY_TOKEN   Frei gewählter Text, identisch in Meta bei „Webhook verifizieren“
-//   APP_TOKEN      Frei gewählter langer Zufallswert, identisch in klaudi → Einstellungen → Zugangsschlüssel
-// Variablen (wrangler.toml): GRAPH_VERSION, APP_ORIGIN
+// Secrets (werden vom GitHub-Workflow gesetzt):
+//   APP_PASSWORT       Passwort für die Anmeldung in der App
+//   ANTHROPIC_API_KEY  Anthropic-Schlüssel
+//   optional für WhatsApp: WA_TOKEN, WA_PHONE_ID, APP_SECRET, VERIFY_TOKEN
+// Variablen (wrangler.toml): GRAPH_VERSION, APP_ORIGIN. Bindung: DB (D1)
+// Nur für Tests: ANTHROPIC_URL, GRAPH_URL (Ziel-Adressen), LANGSAM=0
 
-const TTL = 60 * 60 * 24 * 30;
+const TAG = 24 * 60 * 60 * 1000;
+const SITZUNG_TAGE = 400;
 const MAX_BILD = 4 * 1024 * 1024;
+const TEIL = 500 * 1024;             // große Einträge (Fotos) werden in Stücke dieser Länge geteilt
+const SEITE_ZEILEN = 200;            // pro Abruf höchstens so viele Einträge …
+const SEITE_BYTES = 6 * 1024 * 1024; // … oder ungefähr so viele Bytes
+const SAMMLUNGEN = new Set(['projekte', 'kontakte', 'eingang', 'termine', 'aufgaben', 'einstellungen']);
+
+const SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS daten (s TEXT NOT NULL, id TEXT NOT NULL, t INTEGER NOT NULL, st INTEGER NOT NULL, geloescht INTEGER NOT NULL DEFAULT 0, obj TEXT, teile INTEGER NOT NULL DEFAULT 0, von TEXT, PRIMARY KEY (s, id))`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS daten_st ON daten(st)`,
+  `CREATE TABLE IF NOT EXISTS teile (s TEXT NOT NULL, id TEXT NOT NULL, nr INTEGER NOT NULL, inhalt TEXT NOT NULL, PRIMARY KEY (s, id, nr))`,
+  `CREATE TABLE IF NOT EXISTS sitzungen (h TEXT PRIMARY KEY, geraet TEXT, seit INTEGER, bis INTEGER)`,
+  `CREATE TABLE IF NOT EXISTS sperre (ip TEXT PRIMARY KEY, n INTEGER, bis INTEGER)`,
+  `CREATE TABLE IF NOT EXISTS nahme (id TEXT PRIMARY KEY, von TEXT, t INTEGER)`,
+  `CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)`
+];
+const schemaFertig = new WeakSet();
+async function schema(env) {
+  if (schemaFertig.has(env.DB)) return;
+  await env.DB.batch(SCHEMA.map(q => env.DB.prepare(q)));
+  await env.DB.prepare(`INSERT OR IGNORE INTO meta (k, v) VALUES ('db', ?)`).bind(zufall(8)).run();
+  schemaFertig.add(env.DB);
+}
 
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
+    const herkunft = req.headers.get('Origin') || '';
+    const erlaubt = !env.APP_ORIGIN || herkunft === env.APP_ORIGIN || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(herkunft);
     const cors = {
-      'Access-Control-Allow-Origin': env.APP_ORIGIN || '*',
-      'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+      'Access-Control-Allow-Origin': erlaubt ? (herkunft || '*') : env.APP_ORIGIN,
+      'Access-Control-Allow-Headers': req.headers.get('Access-Control-Request-Headers') || 'Authorization, Content-Type',
       'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Access-Control-Max-Age': '86400',
       'Vary': 'Origin'
     };
     const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { 'Content-Type': 'application/json', ...cors } });
 
     if (req.method === 'OPTIONS') return new Response(null, { headers: cors });
+    if (url.pathname === '/') return new Response('klaudi-Server läuft.', { headers: cors });
+    if (!env.DB) return json({ fehler: 'Datenbank fehlt (D1-Bindung DB).' }, 500);
+    await schema(env);
 
-    // --- Meta-Webhook ---
+    // ---------- WhatsApp-Webhook (Meta) ----------
     if (url.pathname === '/webhook' && req.method === 'GET') {
-      if (url.searchParams.get('hub.mode') === 'subscribe' && url.searchParams.get('hub.verify_token') === env.VERIFY_TOKEN) {
+      if (env.VERIFY_TOKEN && url.searchParams.get('hub.mode') === 'subscribe' && url.searchParams.get('hub.verify_token') === env.VERIFY_TOKEN) {
         return new Response(url.searchParams.get('hub.challenge'));
       }
       return new Response('Verboten', { status: 403 });
@@ -39,79 +69,187 @@ export default {
       for (const entry of daten.entry || []) for (const ch of entry.changes || []) {
         const v = ch.value || {};
         const namen = Object.fromEntries((v.contacts || []).map(c => [c.wa_id, c.profile?.name]));
-        for (const m of v.messages || []) await speichereNachricht(env, m, namen[m.from]);
+        for (const m of v.messages || []) await nachrichtAblegen(env, m, namen[m.from]);
       }
-      return new Response('ok'); // Meta erwartet schnell 200
+      return new Response('ok');
     }
 
-    // --- API für die App ---
-    if (url.pathname.startsWith('/api/')) {
-      if (!env.APP_TOKEN || req.headers.get('Authorization') !== 'Bearer ' + env.APP_TOKEN) return json({ fehler: 'Nicht berechtigt' }, 401);
-
-      if (url.pathname === '/api/eingang' && req.method === 'GET') {
-        const seit = Number(url.searchParams.get('seit') || 0);
-        const nachrichten = [];
-        let cursor;
-        do {
-          const liste = await env.KLAUDI.list({ prefix: 'm:', cursor });
-          for (const k of liste.keys) {
-            const ts = Number(k.name.split(':')[1]);
-            if (ts > seit) { const n = await env.KLAUDI.get(k.name, 'json'); if (n) nachrichten.push(n); }
-          }
-          cursor = liste.list_complete ? null : liste.cursor;
-        } while (cursor);
-        nachrichten.sort((a, b) => a.empfangen - b.empfangen);
-        const stand = nachrichten.length ? nachrichten[nachrichten.length - 1].empfangen : seit;
-        return json({ nachrichten, stand });
+    // ---------- Anmeldung ----------
+    if (url.pathname === '/api/login' && req.method === 'POST') {
+      if (!env.APP_PASSWORT) return json({ fehler: 'Auf dem Server ist kein Passwort hinterlegt.' }, 500);
+      const ip = req.headers.get('CF-Connecting-IP') || 'lokal';
+      const jetzt = Date.now();
+      const sp = await env.DB.prepare('SELECT n, bis FROM sperre WHERE ip = ?').bind(ip).first();
+      const n = sp && sp.bis > jetzt ? sp.n : 0;
+      if (n >= 10) return json({ fehler: 'Zu viele Fehlversuche. Bitte 15 Minuten warten.' }, 429);
+      const { passwort, geraet } = await req.json().catch(() => ({}));
+      if (!gleich(String(passwort || ''), env.APP_PASSWORT)) {
+        await env.DB.prepare('INSERT OR REPLACE INTO sperre (ip, n, bis) VALUES (?, ?, ?)').bind(ip, n + 1, jetzt + 15 * 60 * 1000).run();
+        if (env.LANGSAM !== '0') await new Promise(r => setTimeout(r, 800));
+        return json({ fehler: 'Passwort falsch.' }, 401);
       }
-
-      if (url.pathname === '/api/senden' && req.method === 'POST') {
-        const { an, text } = await req.json();
-        const to = nummer(an);
-        if (!to || !text) return json({ fehler: 'Empfänger oder Text fehlt' }, 400);
-        const r = await fetch(`https://graph.facebook.com/${env.GRAPH_VERSION || 'v23.0'}/${env.WA_PHONE_ID}/messages`, {
-          method: 'POST',
-          headers: { Authorization: 'Bearer ' + env.WA_TOKEN, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ messaging_product: 'whatsapp', recipient_type: 'individual', to, type: 'text', text: { preview_url: false, body: text } })
-        });
-        const antwort = await r.json().catch(() => ({}));
-        if (!r.ok) {
-          // 131047 = 24-Stunden-Fenster abgelaufen → nur noch mit freigegebener Vorlage möglich
-          const code = antwort?.error?.code;
-          return json({ fehler: code === 131047 ? 'Das 24-Stunden-Fenster ist abgelaufen. Bitte normal über WhatsApp schreiben.' : (antwort?.error?.message || 'Senden fehlgeschlagen'), code }, 502);
-        }
-        return json({ ok: true, id: antwort.messages?.[0]?.id });
-      }
-
-      if (url.pathname === '/api/status') return json({ ok: true, version: 1 });
+      await env.DB.prepare('DELETE FROM sperre WHERE ip = ?').bind(ip).run();
+      const token = zufall(32);
+      await env.DB.prepare('INSERT INTO sitzungen (h, geraet, seit, bis) VALUES (?, ?, ?, ?)')
+        .bind(await hash(token), String(geraet || '').slice(0, 80), jetzt, jetzt + SITZUNG_TAGE * TAG).run();
+      return json({ token, claude: !!env.ANTHROPIC_API_KEY, whatsapp: !!(env.WA_TOKEN && env.WA_PHONE_ID) });
     }
 
-    return new Response('klaudi-Server läuft.', { headers: cors });
+    // Ab hier nur mit gültiger Sitzung
+    // x-klaudi-token zuerst: das Claude-SDK setzt bei /claude/* selbst einen Authorization-Header
+    const token = req.headers.get('x-klaudi-token') || (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '') || '';
+    let ich = '';
+    if (token && env.APP_TOKEN && gleich(token, env.APP_TOKEN)) ich = 'app-token';
+    else if (token) {
+      const h = await hash(token);
+      const s = await env.DB.prepare('SELECT bis FROM sitzungen WHERE h = ?').bind(h).first();
+      if (s && s.bis > Date.now()) ich = h.slice(0, 16);
+    }
+    if (!ich) return json({ fehler: 'Nicht angemeldet', abgemeldet: true }, 401);
+
+    if (url.pathname === '/api/logout' && req.method === 'POST') {
+      await env.DB.prepare('DELETE FROM sitzungen WHERE h = ?').bind(await hash(token)).run();
+      return json({ ok: true });
+    }
+
+    // ---------- Claude-Weiterleitung (Schlüssel bleibt auf dem Server) ----------
+    if (url.pathname.startsWith('/claude/') && req.method === 'POST') {
+      if (!env.ANTHROPIC_API_KEY) return json({ type: 'error', error: { type: 'authentication_error', message: 'Auf dem Server ist kein Anthropic-Schlüssel hinterlegt.' } }, 401);
+      const pfad = url.pathname.slice('/claude'.length);
+      if (!/^\/v1\/messages(\/count_tokens)?$/.test(pfad)) return json({ type: 'error', error: { type: 'not_found_error', message: 'Nicht erlaubt' } }, 404);
+      const kopf = new Headers({ 'content-type': 'application/json', 'x-api-key': env.ANTHROPIC_API_KEY, 'anthropic-version': req.headers.get('anthropic-version') || '2023-06-01' });
+      const beta = req.headers.get('anthropic-beta'); if (beta) kopf.set('anthropic-beta', beta);
+      const r = await fetch((env.ANTHROPIC_URL || 'https://api.anthropic.com') + pfad + url.search, { method: 'POST', headers: kopf, body: await req.text() });
+      const h = new Headers();
+      for (const k of ['content-type', 'request-id', 'retry-after', 'x-should-retry']) if (r.headers.get(k)) h.set(k, r.headers.get(k));
+      for (const [k, v] of Object.entries(cors)) h.set(k, v);
+      return new Response(r.body, { status: r.status, headers: h });
+    }
+
+    // ---------- Sync: hochladen ----------
+    if (url.pathname === '/api/sync' && req.method === 'POST') {
+      const { aenderungen = [] } = await req.json().catch(() => ({}));
+      const abgelehnt = [];
+      let uebernommen = 0;
+      for (const a of aenderungen.slice(0, 500)) {
+        if (!SAMMLUNGEN.has(a.s) || !a.id || typeof a.id !== 'string') continue;
+        const ok = await schreiben(env, { s: a.s, id: a.id, t: Number(a.t) || 0, geloescht: !!a.geloescht, obj: a.geloescht ? null : a.obj }, ich);
+        if (ok) uebernommen++;
+        else { const v = await lesen(env, a.s, a.id); if (v) abgelehnt.push(v); }
+      }
+      return json({ uebernommen, abgelehnt });
+    }
+
+    // ---------- Sync: abholen (seitenweise, nach laufender Nummer) ----------
+    if (url.pathname === '/api/sync' && req.method === 'GET') {
+      const seit = Number(url.searchParams.get('seit') || 0);
+      const dbId = (await env.DB.prepare(`SELECT v FROM meta WHERE k = 'db'`).first())?.v;
+      const { results = [] } = await env.DB.prepare('SELECT s, id, t, st, geloescht, obj, teile, von FROM daten WHERE st > ? ORDER BY st LIMIT ?').bind(seit, SEITE_ZEILEN).all();
+      const aenderungen = [];
+      let stand = seit, bytes = 0, mehr = results.length === SEITE_ZEILEN;
+      for (const z of results) {
+        if (bytes > SEITE_BYTES) { mehr = true; break; }
+        stand = z.st;
+        if (z.von === ich) continue; // eigene Änderungen hat das Gerät schon
+        const e = await zeileLesen(env, z);
+        bytes += (e.obj ? JSON.stringify(e.obj).length : 0) + 100;
+        aenderungen.push(e);
+      }
+      return json({ aenderungen, stand, mehr, db: dbId });
+    }
+
+    // ---------- Eingang übernehmen: nur ein Gerät ordnet eine WhatsApp-Nachricht ein ----------
+    if (url.pathname === '/api/nehmen' && req.method === 'POST') {
+      const { id } = await req.json().catch(() => ({}));
+      if (!id) return json({ fehler: 'id fehlt' }, 400);
+      const jetzt = Date.now();
+      const r = await env.DB.prepare('INSERT INTO nahme (id, von, t) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET von = excluded.von, t = excluded.t WHERE nahme.von = excluded.von OR nahme.t < ?')
+        .bind(String(id), ich, jetzt, jetzt - 10 * 60 * 1000).run();
+      return json({ ok: r.meta.changes > 0 });
+    }
+
+    // ---------- WhatsApp senden ----------
+    if (url.pathname === '/api/senden' && req.method === 'POST') {
+      if (!env.WA_TOKEN || !env.WA_PHONE_ID) return json({ fehler: 'WhatsApp ist auf dem Server noch nicht eingerichtet.' }, 501);
+      const { an, text } = await req.json().catch(() => ({}));
+      const to = nummer(an);
+      if (!to || !text) return json({ fehler: 'Empfänger oder Text fehlt' }, 400);
+      const r = await fetch(`${env.GRAPH_URL || 'https://graph.facebook.com'}/${env.GRAPH_VERSION || 'v23.0'}/${env.WA_PHONE_ID}/messages`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + env.WA_TOKEN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ messaging_product: 'whatsapp', recipient_type: 'individual', to, type: 'text', text: { preview_url: false, body: text } })
+      });
+      const antwort = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        const code = antwort?.error?.code;
+        return json({ fehler: code === 131047 ? 'Das 24-Stunden-Fenster ist abgelaufen. Bitte normal über WhatsApp schreiben.' : (antwort?.error?.message || 'Senden fehlgeschlagen'), code }, 502);
+      }
+      return json({ ok: true, id: antwort.messages?.[0]?.id });
+    }
+
+    if (url.pathname === '/api/status') return json({ ok: true, version: 3, claude: !!env.ANTHROPIC_API_KEY, whatsapp: !!(env.WA_TOKEN && env.WA_PHONE_ID) });
+
+    return json({ fehler: 'Unbekannter Pfad' }, 404);
   }
 };
 
-async function speichereNachricht(env, m, name) {
-  const empfangen = Date.now();
-  const n = { id: m.id, von: m.from, name: name || '', zeit: Number(m.timestamp) * 1000 || empfangen, empfangen, kanal: 'wa', text: '', fotos: [] };
-  if (m.type === 'text') n.text = m.text?.body || '';
-  else if (m.type === 'image') {
-    n.text = m.image?.caption || '';
-    const bild = await medienLaden(env, m.image?.id).catch(() => null);
-    if (bild) n.fotos.push(bild); else n.text += (n.text ? '\n' : '') + '[Foto konnte nicht geladen werden]';
+// Schreibt einen Eintrag, wenn er neuer ist als der vorhandene (letzte Änderung gewinnt).
+// Jede Schreibung bekommt eine fortlaufende Nummer st, damit Geräte lückenlos nachladen.
+async function schreiben(env, e, von) {
+  const jetzt = Date.now();
+  const t = Math.min(e.t || jetzt, jetzt + 60000);
+  const alt = await env.DB.prepare('SELECT t FROM daten WHERE s = ? AND id = ?').bind(e.s, e.id).first();
+  if (alt && alt.t >= t) return false;
+  const text = e.obj == null ? null : JSON.stringify(e.obj);
+  const stuecke = text && text.length > TEIL ? Array.from({ length: Math.ceil(text.length / TEIL) }, (_, i) => text.slice(i * TEIL, (i + 1) * TEIL)) : [];
+  const q = [env.DB.prepare('DELETE FROM teile WHERE s = ? AND id = ?').bind(e.s, e.id)];
+  stuecke.forEach((inhalt, nr) => q.push(env.DB.prepare('INSERT INTO teile (s, id, nr, inhalt) VALUES (?, ?, ?, ?)').bind(e.s, e.id, nr, inhalt)));
+  q.push(env.DB.prepare(`INSERT INTO daten (s, id, t, st, geloescht, obj, teile, von) VALUES (?, ?, ?, (SELECT COALESCE(MAX(st), 0) + 1 FROM daten), ?, ?, ?, ?)
+    ON CONFLICT(s, id) DO UPDATE SET t = excluded.t, st = excluded.st, geloescht = excluded.geloescht, obj = excluded.obj, teile = excluded.teile, von = excluded.von`)
+    .bind(e.s, e.id, t, e.geloescht ? 1 : 0, stuecke.length ? null : text, stuecke.length, von));
+  await env.DB.batch(q);
+  return true;
+}
+
+async function lesen(env, s, id) {
+  const z = await env.DB.prepare('SELECT s, id, t, st, geloescht, obj, teile FROM daten WHERE s = ? AND id = ?').bind(s, id).first();
+  return z ? zeileLesen(env, z) : null;
+}
+
+async function zeileLesen(env, z) {
+  let text = z.obj;
+  if (z.teile) {
+    const { results = [] } = await env.DB.prepare('SELECT inhalt FROM teile WHERE s = ? AND id = ? ORDER BY nr').bind(z.s, z.id).all();
+    text = results.map(r => r.inhalt).join('');
   }
-  else if (m.type === 'audio') n.text = '[Sprachnachricht – bitte in WhatsApp anhören]';
-  else if (m.type === 'document') n.text = `[Dokument: ${m.document?.filename || 'Datei'}] ${m.document?.caption || ''}`.trim();
-  else if (m.type === 'location') n.text = `[Standort: ${m.location?.name || ''} ${m.location?.address || ''} ${m.location?.latitude},${m.location?.longitude}]`;
-  else if (m.type === 'button' || m.type === 'interactive') n.text = m.button?.text || m.interactive?.button_reply?.title || m.interactive?.list_reply?.title || '';
-  else n.text = `[${m.type}]`;
-  if (m.context?.id) n.antwortAuf = m.context.id;
-  await env.KLAUDI.put(`m:${String(empfangen).padStart(14, '0')}:${m.id}`, JSON.stringify(n), { expirationTtl: TTL });
+  return { s: z.s, id: z.id, t: z.t, geloescht: !!z.geloescht, obj: z.geloescht || text == null ? null : JSON.parse(text) };
+}
+
+// Eingehende WhatsApp-Nachricht direkt als Eingang ablegen, damit sie auf allen Geräten erscheint
+async function nachrichtAblegen(env, m, name) {
+  const jetzt = Date.now();
+  const tel = '+' + String(m.from || '').replace(/\D/g, '');
+  const e = { id: 'wa_' + m.id, richtung: 'ein', kanal: 'wa', von: name || tel, tel, kontaktId: '', projektId: '', text: '', fotos: [], zeit: new Date(Number(m.timestamp) * 1000 || jetzt).toISOString(), status: 'neu', roh: true };
+  if (m.type === 'text') e.text = m.text?.body || '';
+  else if (m.type === 'image') {
+    e.text = m.image?.caption || '';
+    const bild = await medienLaden(env, m.image?.id).catch(() => null);
+    if (bild) e.fotos.push(bild); else e.text += (e.text ? '\n' : '') + '[Foto konnte nicht geladen werden]';
+  }
+  else if (m.type === 'audio') e.text = '[Sprachnachricht – bitte in WhatsApp anhören]';
+  else if (m.type === 'document') e.text = `[Dokument: ${m.document?.filename || 'Datei'}] ${m.document?.caption || ''}`.trim();
+  else if (m.type === 'location') e.text = `[Standort: ${m.location?.name || ''} ${m.location?.address || ''} ${m.location?.latitude},${m.location?.longitude}]`;
+  else if (m.type === 'button' || m.type === 'interactive') e.text = m.button?.text || m.interactive?.button_reply?.title || m.interactive?.list_reply?.title || '';
+  else e.text = `[${m.type}]`;
+  if (m.context?.id) e.antwortAuf = m.context.id;
+  // Meta stellt Webhooks gelegentlich doppelt zu: vorhandenen Eintrag nie überschreiben (t = 1 verliert immer)
+  await schreiben(env, { s: 'eingang', id: e.id, t: 1, geloescht: false, obj: e }, 'server');
 }
 
 async function medienLaden(env, id) {
   if (!id) return null;
   const v = env.GRAPH_VERSION || 'v23.0';
-  const meta = await (await fetch(`https://graph.facebook.com/${v}/${id}`, { headers: { Authorization: 'Bearer ' + env.WA_TOKEN } })).json();
+  const meta = await (await fetch(`${env.GRAPH_URL || 'https://graph.facebook.com'}/${v}/${id}`, { headers: { Authorization: 'Bearer ' + env.WA_TOKEN } })).json();
   if (!meta.url || (meta.file_size && meta.file_size > MAX_BILD)) return null;
   const r = await fetch(meta.url, { headers: { Authorization: 'Bearer ' + env.WA_TOKEN } });
   const buf = new Uint8Array(await r.arrayBuffer());
@@ -124,15 +262,27 @@ async function signaturOk(roh, header, secret) {
   if (!secret || !header?.startsWith('sha256=')) return false;
   const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   const sig = new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(roh)));
-  const hex = [...sig].map(b => b.toString(16).padStart(2, '0')).join('');
-  const erwartet = header.slice(7);
-  if (hex.length !== erwartet.length) return false;
-  let diff = 0;
-  for (let i = 0; i < hex.length; i++) diff |= hex.charCodeAt(i) ^ erwartet.charCodeAt(i);
+  return gleich(hex(sig), header.slice(7));
+}
+
+async function hash(s) {
+  return hex(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s))));
+}
+const hex = b => [...b].map(x => x.toString(16).padStart(2, '0')).join('');
+
+export function gleich(a, b) {
+  a = String(a); b = String(b);
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < Math.max(a.length, b.length); i++) diff |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
   return diff === 0;
 }
 
-function nummer(tel) {
+function zufall(n) {
+  const b = new Uint8Array(n); crypto.getRandomValues(b);
+  return hex(b);
+}
+
+export function nummer(tel) {
   let n = String(tel || '').replace(/[^\d+]/g, '');
   if (n.startsWith('+')) n = n.slice(1); else if (n.startsWith('00')) n = n.slice(2); else if (n.startsWith('0')) n = '49' + n.slice(1);
   return n;
