@@ -215,6 +215,8 @@ export default {
     // ---------- Sync: abholen (seitenweise, nach laufender Nummer) ----------
     if (url.pathname === '/api/sync' && req.method === 'GET') {
       const seit = Number(url.searchParams.get('seit') || 0);
+      // voll=1: Gerät lädt alles neu (z.B. „Dieses Gerät neu laden“) → auch die eigenen Änderungen mitschicken
+      const voll = url.searchParams.get('voll') === '1';
       const dbId = (await env.DB.prepare(`SELECT v FROM meta WHERE k = 'db'`).first())?.v;
       const { results = [] } = await env.DB.prepare('SELECT s, id, t, st, geloescht, obj, teile, von FROM daten WHERE st > ? ORDER BY st LIMIT ?').bind(seit, SEITE_ZEILEN).all();
       const aenderungen = [];
@@ -222,7 +224,7 @@ export default {
       for (const z of results) {
         if (bytes > SEITE_BYTES) { mehr = true; break; }
         stand = z.st;
-        if (z.von === ich) continue; // eigene Änderungen hat das Gerät schon
+        if (!voll && z.von === ich) continue; // eigene Änderungen hat das Gerät schon, außer beim vollen Neuladen
         const e = await zeileLesen(env, z);
         bytes += (e.obj ? JSON.stringify(e.obj).length : 0) + 100;
         aenderungen.push(e);

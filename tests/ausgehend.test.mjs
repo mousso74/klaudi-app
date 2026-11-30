@@ -174,3 +174,93 @@ test('Server-Stimme kommt später dazu: Einstellungen fragen frisch nach, Tanja 
   assert.deepEqual(fehler, []);
   await ctx.close();
 });
+
+test('Tasten reagieren sichtbar: gedrückt-Zustand, Probe hören zeigt „Lädt …“, dann „Stopp“, zweites Tippen stoppt', async () => {
+  const ctx = await browser.newContext({ ...devices['iPhone 14'], deviceScaleFactor: 1 });
+  const p = await ctx.newPage();
+  const fehler = []; p.on('pageerror', e => fehler.push(e.message));
+  await p.addInitScript(() => {
+    window.__gesagt = []; window.__audio = null;
+    window.SpeechSynthesisUtterance = class { constructor(t) { this.text = t; } };
+    const ss = { getVoices: () => [{ name: 'Anna', lang: 'de-DE', voiceURI: 'anna' }], speak: u => { window.__gesagt.push(u); }, cancel() { const u = window.__gesagt.at(-1); setTimeout(() => u?.onend?.(), 0); }, addEventListener() {} };
+    Object.defineProperty(window, 'speechSynthesis', { value: ss, configurable: true });
+    // Abspielen endet erst, wenn der Test es sagt
+    HTMLMediaElement.prototype.play = function () { if (this.src.startsWith('blob:')) window.__audio = this; return Promise.resolve(); };
+    HTMLMediaElement.prototype.pause = function () {};
+  });
+  await p.goto(APP.url);
+  await p.locator('#a-pw').waitFor({ state: 'visible' });
+  await p.fill('#a-pw', PASSWORT); await p.click('#a-ok');
+  for (let i = 0; ; i++) {
+    if (await p.evaluate(async () => (await (await import('/js/db.js')).einstellungen()).stimme) === '__server') break;
+    assert.ok(i < 50); await p.waitForTimeout(200);
+  }
+  await p.evaluate(() => document.querySelector('#blatt').hidden || document.querySelector('#blatt [data-a="zu"]')?.click());
+  await p.click('#f-mehr'); await p.click('#blatt [data-m="einst"]');
+  await p.waitForFunction(() => document.querySelector('#e-stimme')?.value === '__server');
+  // gedrückt-Zustand beim Antippen
+  const probe = p.locator('#e-probe');
+  await probe.scrollIntoViewIfNeeded(); const box = await probe.boundingBox();
+  await p.mouse.move(box.x + 10, box.y + 10); await p.mouse.down();
+  assert.match(await probe.getAttribute('class'), /gedrueckt/);
+  const schatten = await probe.evaluate(b => getComputedStyle(b).boxShadow);
+  assert.notEqual(schatten, 'none', 'Taste wird beim Drücken dunkler');
+  // Server antwortet langsam: „Lädt …“ sichtbar
+  await p.route('**/api/stimme', async r => { await new Promise(ok => setTimeout(ok, 600)); await r.continue(); });
+  await p.mouse.up();
+  await p.waitForFunction(() => /Lädt/.test(document.querySelector('#e-probe').textContent));
+  assert.match(await probe.getAttribute('class'), /laedt/);
+  await p.waitForFunction(() => /Stopp/.test(document.querySelector('#e-probe').textContent), null, { timeout: 8000 });
+  assert.match(await probe.getAttribute('class'), /spricht/);
+  await p.waitForFunction(() => !document.querySelector('#e-probe').classList.contains('gedrueckt'));
+  // Ende der Aufnahme: Taste wieder normal
+  await p.evaluate(() => window.__audio.dispatchEvent(new Event('ended')));
+  await p.waitForFunction(() => /Probe hören/.test(document.querySelector('#e-probe').textContent));
+  assert.doesNotMatch(await probe.getAttribute('class'), /spricht|laedt/);
+  // zweites Tippen stoppt
+  await probe.click();
+  await p.waitForFunction(() => /Stopp/.test(document.querySelector('#e-probe').textContent), null, { timeout: 8000 });
+  await probe.click();
+  await p.waitForFunction(() => /Probe hören/.test(document.querySelector('#e-probe').textContent));
+  // Gerätestimme: sofort „Stopp“, nach Ende wieder normal
+  await p.selectOption('#e-stimme', '');
+  await probe.click();
+  await p.waitForFunction(() => /Stopp/.test(document.querySelector('#e-probe').textContent));
+  await p.evaluate(() => window.__gesagt.at(-1).onend());
+  await p.waitForFunction(() => /Probe hören/.test(document.querySelector('#e-probe').textContent));
+  assert.deepEqual(fehler, []);
+  await ctx.close();
+});
+
+test('„Dieses Gerät neu laden“ holt auch alles zurück, was dieses Gerät selbst angelegt hat', async () => {
+  const ctx = await browser.newContext({ ...devices['iPhone 14'], deviceScaleFactor: 1 });
+  const p = await ctx.newPage();
+  const fehler = []; p.on('pageerror', e => fehler.push(e.message));
+  p.on('dialog', d => d.accept());
+  await p.goto(APP.url);
+  await p.locator('#a-pw').waitFor({ state: 'visible' });
+  await p.fill('#a-pw', PASSWORT); await p.click('#a-ok');
+  await p.waitForFunction(async () => !!(await (await import('/js/db.js')).einstellungen()).token);
+  // Auf diesem Gerät angelegt (wie per Hand): lokal speichern und zum Hochladen vormerken
+  await p.evaluate(async () => {
+    const { db } = await import('/js/db.js'), { vormerken } = await import('/js/sync.js');
+    for (let i = 0; i < 5; i++) { const k = { id: 'k-eigen-' + i, name: 'Eigener Kontakt ' + i }; await db.speichere('kontakte', k); await vormerken('kontakte', k.id, k); }
+    const pr = { id: 'p-eigen', name: 'Eigenes Projekt', status: 'läuft', beteiligte: [{ kontaktId: 'k-eigen-0', rolle: 'Elektro' }], vermerke: [] };
+    await db.speichere('projekte', pr); await vormerken('projekte', pr.id, pr);
+  });
+  await p.reload();
+  await p.waitForFunction(async () => (await (await import('/js/db.js')).db.alle('warteschlange')).length === 0, null, { timeout: 10000 });
+  await p.evaluate(() => document.querySelector('#blatt').hidden || document.querySelector('#blatt [data-a="zu"]')?.click());
+  await p.click('#f-mehr'); await p.click('#blatt [data-m="einst"]');
+  await p.locator('#e-neuladen').scrollIntoViewIfNeeded(); await p.click('#e-neuladen');
+  await p.waitForFunction(async () => { const { db } = await import('/js/db.js'); const k = await db.alle('kontakte'), pr = await db.alle('projekte');
+    return ['k-eigen-0', 'k-eigen-4'].every(id => k.some(x => x.id === id)) && pr.some(x => x.id === 'p-eigen' && x.beteiligte?.[0]?.kontaktId === 'k-eigen-0'); }, null, { timeout: 10000 });
+  await p.waitForFunction(() => /Abgeglichen/.test(document.querySelector('#toast').textContent));
+  // Danach normaler Abgleich: nichts doppelt
+  const vorher = await p.evaluate(async () => (await (await import('/js/db.js')).db.alle('kontakte')).length);
+  await p.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await p.waitForTimeout(800);
+  assert.equal(await p.evaluate(async () => (await (await import('/js/db.js')).db.alle('kontakte')).length), vorher);
+  assert.deepEqual(fehler, []);
+  await ctx.close();
+});

@@ -314,3 +314,16 @@ test('Projektstand im Hintergrund (stündlich): nur Projekte mit neuen zugeordne
   assert.equal(A.claude.length, vorher + 1);
   A.claudeAntwort = null;
 });
+
+test('Sync: „neu laden“ (voll=1) holt auch die eigenen Einträge des Geräts, normaler Abgleich nicht', async () => {
+  const a = await login('iPhone'), b = await login('Mac');
+  const t = Date.now();
+  await json('/api/sync', { token: a, body: { aenderungen: [
+    { s: 'kontakte', id: 'k-voll-1', t, obj: { id: 'k-voll-1', name: 'Erika Elektro' } },
+    { s: 'projekte', id: 'p-voll-1', t, obj: { id: 'p-voll-1', name: 'Musterstraße 1' } }] } });
+  await json('/api/sync', { token: b, body: { aenderungen: [{ s: 'kontakte', id: 'k-voll-2', t, obj: { id: 'k-voll-2', name: 'Max Maler' } }] } });
+  const holen = async (tk, voll) => { const ids = []; let seit = 0, mehr = true; while (mehr) { const d = (await json('/api/sync?seit=' + seit + (voll ? '&voll=1' : ''), { token: tk })).d; ids.push(...d.aenderungen.map(x => x.id)); seit = d.stand; mehr = d.mehr; } return ids; };
+  const normal = await holen(a, false), voll = await holen(a, true);
+  assert.ok(!normal.includes('k-voll-1') && normal.includes('k-voll-2'), 'normal: nur fremde Änderungen');
+  for (const id of ['k-voll-1', 'p-voll-1', 'k-voll-2']) assert.ok(voll.includes(id), 'voll: ' + id);
+});

@@ -72,9 +72,11 @@ export async function abgleichen(einst, anwenden) {
   }
   // 2. abholen, seitenweise
   let stand = Number(einst.letzterSync) || 0, dbId = einst.syncDb, mehr = true, runden = 0;
+  // Von vorn (neues Gerät, „neu laden“, neue Server-Datenbank): alles holen, auch was dieses Gerät selbst angelegt hat
+  let voll = stand === 0;
   while (mehr && runden++ < 500) {
-    const d = await anfrage(einst, '/api/sync?seit=' + stand);
-    if (dbId && d.db && d.db !== dbId && stand) { stand = 0; dbId = d.db; continue; } // Server-Datenbank neu: alles holen
+    const d = await anfrage(einst, '/api/sync?seit=' + stand + (voll ? '&voll=1' : ''));
+    if (dbId && d.db && d.db !== dbId && stand) { stand = 0; dbId = d.db; voll = true; continue; } // Server-Datenbank neu: alles holen
     dbId = d.db;
     await uebernehmen(d.aenderungen);
     stand = d.stand; mehr = d.mehr;

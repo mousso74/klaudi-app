@@ -136,6 +136,10 @@ export function spracheStarten({ beiText, beiEnde, beiFehler }) {
 
 // Vorlesen (Sprachausgabe des Geräts, deutsch). Gibt false zurück, wenn nicht verfügbar.
 let sprecher = null;
+// Vorlese-Zustand für die Anzeige: 'laedt' (Server-Stimme wird geholt), 'spielt', 'aus'
+let statusMelder = null;
+export const vorleseStatus = cb => { statusMelder = cb; };
+const melde = z => { try { statusMelder?.(z); } catch {} };
 // Deutsche Stimmen des Geräts, beste zuerst (Premium/Erweitert klingen deutlich natürlicher als die Standardstimme)
 const BEKANNT = /anna|helena|petra|markus|yannick|viktor|marlene|katja|conrad|vicki/i;
 // Qualität aus Name UND Kennung: auf dem iPhone heißen alle Varianten nur „Anna“, die Stufe steht in voiceURI
@@ -167,20 +171,24 @@ export function stimmenLaden() {
 export function vorlesen(text, { beiEnde, stimme = '', tempo = 1 } = {}) {
   if (!('speechSynthesis' in window)) return false;
   speechSynthesis.cancel();
+  if (audioEl && !audioEl.paused) { try { audioEl.pause(); } catch {} }
   const u = new SpeechSynthesisUtterance(String(text || ''));
   u.lang = 'de-DE'; u.rate = Math.min(1.5, Math.max(0.6, Number(tempo) || 1));
   const alle = deutscheStimmen();
   const v = (stimme && alle.find(x => x.voiceURI === stimme || x.name === stimme)) || alle[0];
   if (v) { u.voice = v; u.lang = v.lang; }
-  u.onend = u.onerror = () => { if (sprecher === u) sprecher = null; beiEnde?.(); };
+  u.onend = u.onerror = () => { if (sprecher === u) { sprecher = null; melde('aus'); } beiEnde?.(); };
   sprecher = u;
   speechSynthesis.speak(u);
+  melde('spielt');
   return true;
 }
 export function vorlesenStopp() {
   if ('speechSynthesis' in window) speechSynthesis.cancel();
   if (audioEl) { try { audioEl.pause(); } catch {} audioEl.onended = audioEl.onerror = null; }
+  const war = !!sprecher;
   sprecher = null;
+  if (war) melde('aus');
 }
 
 // Server-Stimme: der Server liefert eine WAV-Datei, gespielt über EIN Audio-Element. iOS spielt Ton nur nach einem Tippen ab:
@@ -200,6 +208,7 @@ export function vorlesenServer(text, { holen, beiEnde, rueckfall, schluessel = '
   audioEntsperren();
   const ich = { server: true };
   sprecher = ich;
+  melde('laedt');
   const k = schluessel + '|' + text;
   (async () => {
     let url = aufnahmen.get(k);
@@ -210,11 +219,12 @@ export function vorlesenServer(text, { holen, beiEnde, rueckfall, schluessel = '
       if (aufnahmen.size > 30) { const [alt, u] = aufnahmen.entries().next().value; URL.revokeObjectURL(u); aufnahmen.delete(alt); }
     }
     if (sprecher !== ich) return; // inzwischen gestoppt
-    audioEl.onended = () => { if (sprecher === ich) sprecher = null; beiEnde?.(); };
-    audioEl.onerror = () => { if (sprecher === ich) { sprecher = null; rueckfall?.('Abspielen fehlgeschlagen'); } };
+    audioEl.onended = () => { if (sprecher === ich) { sprecher = null; melde('aus'); } beiEnde?.(); };
+    audioEl.onerror = () => { if (sprecher === ich) { sprecher = null; rueckfall?.('Abspielen fehlgeschlagen'); if (!sprecher) melde('aus'); } };
     audioEl.src = url;
     await audioEl.play();
-  })().catch(err => { if (sprecher === ich) { sprecher = null; rueckfall?.(err?.message || String(err)); } });
+    if (sprecher === ich) melde('spielt');
+  })().catch(err => { if (sprecher === ich) { sprecher = null; rueckfall?.(err?.message || String(err)); if (!sprecher) melde('aus'); } });
   return true;
 }
 export const liestVor = () => !!sprecher;

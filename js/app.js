@@ -2,12 +2,12 @@ import { db, einstellungen, einstellungenSpeichern, neueId, exportieren, importi
 import { ordnen, ueberarbeiten, sprechen, schluesselTesten, fehlerText, standFortschreiben, STANDARD_MODELL, STANDARD_STIL } from './ki.js';
 import { regelZuordnung, ausgehendZuordnung, zone, treffer, e164, kollisionen, kontaktVorschlaege, gleicheNummer, nummernVon, adressenVon, hatNummer, hatAdresse, doppelteFinden, zielVonPaar, kontakteVereinen, kurznamen, kurznamenVorschlag, beteiligteEinmalig, kontaktDatenImText } from './rechnen.js';
 import { standVeraltet, zaehltFuerStand, STAND_THEMEN } from './stand.js';
-import { esc, KANAELE, ROLLEN, kuerzel, zeitKurz, isoTag, langDatum, wt, terminStart, sendeLink, bildVerkleinern, ics, dateiTeilenOderLaden, spracheStarten, vorlesen as vorlesenRoh, vorlesenServer, vorlesenStopp, liestVor, deutscheStimmen, stimmenLaden, stimmQualitaet, stimmName } from './hilfen.js';
+import { esc, KANAELE, ROLLEN, kuerzel, zeitKurz, isoTag, langDatum, wt, terminStart, sendeLink, bildVerkleinern, ics, dateiTeilenOderLaden, spracheStarten, vorlesen as vorlesenRoh, vorlesenServer, vorlesenStopp, liestVor, vorleseStatus, deutscheStimmen, stimmenLaden, stimmQualitaet, stimmName } from './hilfen.js';
 import { demoDaten } from './demo.js';
 import { vormerken, allesVormerken, anmelden, abgleichen, nehmen, lokalBehalten } from './sync.js';
 import { SERVER } from './config.js';
 
-const APP_VERSION = '1.9.6';
+const APP_VERSION = '1.9.7';
 const $ = s => document.querySelector(s);
 // Vorlesen mit der in den Einstellungen gewählten Stimme und dem Tempo dieses Geräts
 // Vorlesen: Server-Stimme (KugelAudio „Tanja“), wenn eingerichtet und gewählt; sonst oder bei Fehler die Stimme des Geräts
@@ -26,6 +26,27 @@ function vorlesen(text, opt = {}) {
   if (!serverStimmeAn(st)) return geraet();
   return vorlesenServer(text, { holen: t => stimmeHolen(t, tempo), beiEnde, schluessel: String(tempo),
     rueckfall: grund => { if (stimmeFehlerGemeldet !== grund) { stimmeFehlerGemeldet = grund; toast(grund + ' Die iPhone-Stimme liest vor.', 4000); } if (!geraet()) beiEnde?.(); } });
+}
+// Die Taste, die das Vorlesen gestartet hat, zeigt den Zustand: lädt (pulsiert), spricht (orange, „Stopp“), sonst normal
+let vorleseKnopf = null;
+function knopfZustand(b, z) {
+  if (!b) return;
+  b.classList.toggle('laedt', z === 'laedt');
+  b.classList.toggle(b.classList.contains('laut') ? 'an' : 'spricht', z !== 'aus');
+  if (b.classList.contains('knopf')) {
+    if (b.dataset.text == null) b.dataset.text = b.innerHTML;
+    b.innerHTML = z === 'aus' ? b.dataset.text : `${ic(z === 'laedt' ? 'i-laut' : 'i-stopp')}${z === 'laedt' ? 'Lädt …' : 'Stopp'}`;
+  } else b.innerHTML = ic(z === 'spielt' ? 'i-stopp' : 'i-laut');
+  b.setAttribute('aria-pressed', z === 'aus' ? 'false' : 'true');
+}
+vorleseStatus(z => { const b = vorleseKnopf; if (z === 'aus') vorleseKnopf = null; knopfZustand(b, z); });
+// Vorlesen über eine Taste: zweites Tippen auf dieselbe Taste stoppt, eine andere Taste übernimmt
+function vorlesenTaste(b, text, opt = {}) {
+  if (liestVor() && vorleseKnopf === b) { vorlesenStopp(); return; }
+  vorlesenStopp();
+  if (vorleseKnopf && vorleseKnopf !== b) knopfZustand(vorleseKnopf, 'aus');
+  vorleseKnopf = b;
+  if (!vorlesen(text, opt)) { vorleseKnopf = null; knopfZustand(b, 'aus'); toast('Vorlesen geht auf diesem Gerät nicht.'); }
 }
 const laut = (id, titel = 'Vorlesen') => `<button class="laut" data-a="vorlesen" data-id="${id}" aria-label="${titel}" title="${titel}">${ic('i-laut')}</button>`;
 function vorleseText(e) {
@@ -918,7 +939,7 @@ function sprechErgebnis(gesagt, r, gesetzt = '') {
       <div class="knoepfe"><button class="knopf" id="r-vorlesen">${ic('i-laut')}Vorlesen</button><button class="knopf ja" id="r-weiter">${ic('i-mic')}Weiter fragen</button></div>
       ${q.length ? `<h3>Quelle</h3>` + q.map(x => { const e = S.eingang.find(y => y.id === x.eingang_id); return `<button class="zeile" data-a="eingang" data-id="${e.id}">${avatar(kontakt(e.kontaktId)?.name || e.von || 'Notiz', e.kanal)}<span class="txt"><b>${esc(x.beschreibung)}</b><small>${esc([projekt(e.projektId)?.name, zeitKurz(e.zeit)].filter(Boolean).join(' · '))}</small></span></button>`; }).join('') : `<p class="hinweis">Ohne Quelle: Das steht so nicht in deinen Nachrichten.</p>`}`,
       { beiSchliessen: vorlesenStopp });
-    $('#r-vorlesen').onclick = () => { if (liestVor()) return vorlesenStopp(); if (!vorlesen(r.antwort)) toast('Vorlesen geht auf diesem Gerät nicht.'); };
+    $('#r-vorlesen').onclick = ev => vorlesenTaste(ev.currentTarget, r.antwort);
     $('#r-weiter').onclick = () => sprechModus();
     if (S.einst.vorlesenAuto !== false) vorlesen(r.antwort);
     return;
@@ -1233,7 +1254,7 @@ function einstellungenBlatt() {
   // Beim Öffnen frisch beim Server nachfragen, ob die klaudi-Stimme da ist (ohne App-Neustart)
   if (verbunden()) faehigkeitenHolen({ still: true }).then(() => stimmenFuellen());
   if (verbunden()) verbindungenLaden();
-  $('#e-probe').onclick = () => { if (liestVor()) return vorlesenStopp(); if (!vorlesen('Guten Morgen. Erika Elektro schreibt: Das Kabel im Erdgeschoss liegt, die Abnahme kann am Freitag um acht Uhr kommen.', { stimme: $('#e-stimme').value, tempo: $('#e-tempo').value })) toast('Vorlesen geht auf diesem Gerät nicht.'); };
+  $('#e-probe').onclick = ev => vorlesenTaste(ev.currentTarget, 'Guten Morgen. Erika Elektro schreibt: Das Kabel im Erdgeschoss liegt, die Abnahme kann am Freitag um acht Uhr kommen.', { stimme: $('#e-stimme').value, tempo: $('#e-tempo').value });
   const abendLesen = () => { const an = $('#e-abend').checked, uhrzeit = $('#e-abend-zeit').value || '18:30', a = S.einst.abendfrage || {}; return { an, uhrzeit, seit: an && a.an && a.seit ? a.seit : isoTag(new Date()) }; };
   $('#e-ok').onclick = async () => { await einstSpeichern(lies()); toast('Gespeichert.'); blattZu(); render(); };
   $('#e-sync') && ($('#e-sync').onclick = () => { blattZu(); synchronisieren(true); });
@@ -1257,6 +1278,7 @@ function einstellungenBlatt() {
   });
   $('#e-neuladen') && ($('#e-neuladen').onclick = async () => {
     if (!confirm('Alle Daten auf diesem Gerät verwerfen und vom Server neu laden? Noch nicht abgeglichene Änderungen gehen verloren.')) return;
+    await syncLauf?.catch(() => {}); // ein laufender Abgleich darf den Neustart-Stand nicht überschreiben
     for (const s of ['projekte', 'kontakte', 'eingang', 'termine', 'aufgaben', 'warteschlange']) await db.leere(s);
     S.einst = await einstellungenSpeichern({ ...S.einst, letzterSync: 0 });
     await laden(); blattZu(); S.ansicht = null; render(); synchronisieren(true);
@@ -1396,6 +1418,14 @@ async function neueNachrichtenEinordnen() {
   if (meine) toast(`${meine} neue Nachricht${meine > 1 ? 'en' : ''}.`);
 }
 // Das iPhone startet die App vom Home-Bildschirm oft nicht neu, sondern holt sie nur nach vorn: dann auch die Serverfähigkeiten auffrischen
+// Antippen sichtbar machen: auf dem iPhone ist :active nur einen Augenblick zu sehen, deshalb kurz .gedrueckt halten
+document.addEventListener('pointerdown', ev => {
+  const b = ev.target.closest?.('button, label.knopf'); if (!b || b.disabled) return;
+  b.classList.add('gedrueckt');
+  const los = () => { removeEventListener('pointerup', los); removeEventListener('pointercancel', los); setTimeout(() => b.classList.remove('gedrueckt'), 180); };
+  addEventListener('pointerup', los); addEventListener('pointercancel', los);
+}, { passive: true });
+document.addEventListener('touchstart', () => {}, { passive: true }); // iOS: sonst greift :active nicht
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { synchronisieren(); faehigkeitenHolen(); } });
 
 // Selbst gesendete Nachrichten (vom Handy über WhatsApp, aus Gmail „Gesendet“): ohne Claude und ohne Rückfrage in den Verlauf.
@@ -1576,10 +1606,8 @@ document.addEventListener('click', async ev => {
     case 'neu-ordnen': { const e = S.eingang.find(x => x.id === id); await zuordnungAnwenden(e); e.vorlage = null; einordnen(e); zeigeEingang(id); break; }
     case 'vorlesen': {
       ev.stopPropagation();
-      if (liestVor()) { vorlesenStopp(); document.querySelectorAll('.laut.an').forEach(x => x.classList.remove('an')); break; } // zweites Tippen: Stopp
       const e = S.eingang.find(x => x.id === id); if (!e) break;
-      if (!vorlesen(vorleseText(e), { beiEnde: () => b.classList.remove('an') })) { toast('Vorlesen geht auf diesem Gerät nicht.'); break; }
-      b.classList.add('an'); break;
+      vorlesenTaste(b, vorleseText(e)); break;
     }
     case 'rf-wahl': { const e = S.eingang.find(x => x.id === id); blattZu(); await rueckfrageAntwort(e, b.dataset.p); break; }
     case 'rf-keine': { const e = S.eingang.find(x => x.id === id); e.status = 'nichtzugeordnet'; await speichern('eingang', e); blattZu(); render(); break; }
