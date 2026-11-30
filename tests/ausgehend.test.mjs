@@ -132,3 +132,45 @@ test('Vorlesen mit der Server-Stimme: beim ersten Start gewählt, Probe hören l
   assert.deepEqual(fehler, []);
   await ctx.close();
 });
+
+test('Server-Stimme kommt später dazu: Einstellungen fragen frisch nach, Tanja erscheint ohne Neustart; fehlt sie, sagt klaudi es', async () => {
+  const ctx = await browser.newContext({ ...devices['iPhone 14'], deviceScaleFactor: 1 });
+  const p = await ctx.newPage();
+  const fehler = []; p.on('pageerror', e => fehler.push(e.message));
+  await p.addInitScript(() => {
+    window.SpeechSynthesisUtterance = class { constructor(t) { this.text = t; } };
+    const v = [{ name: 'Anna', lang: 'de-DE', voiceURI: 'com.apple.voice.compact.de-DE.Anna' }, { name: 'Anna', lang: 'de-DE', voiceURI: 'com.apple.eloquence.de-DE.Anna' }];
+    Object.defineProperty(window, 'speechSynthesis', { value: { getVoices: () => v, speak() {}, cancel() {}, addEventListener() {} }, configurable: true });
+  });
+  // Server meldet zunächst keine Stimme (Schlüssel noch nicht hinterlegt)
+  let ohneStimme = true;
+  await p.route('**/api/status', async r => { const res = await r.fetch(); const d = await res.json(); if (ohneStimme) d.stimme = false; await r.fulfill({ response: res, json: d }); });
+  await p.goto(APP.url);
+  await p.locator('#a-pw').waitFor({ state: 'visible' });
+  await p.fill('#a-pw', PASSWORT); await p.click('#a-ok');
+  for (let i = 0; ; i++) {
+    if (await p.evaluate(async () => (await (await import('/js/db.js')).einstellungen()).stimmeServerFehlt) === true) break;
+    assert.ok(i < 50, 'Status wurde nach der Anmeldung nicht abgefragt'); await p.waitForTimeout(200);
+  }
+  await p.evaluate(() => document.querySelector('#blatt').hidden || document.querySelector('#blatt [data-a="zu"]')?.click());
+  await p.click('#f-mehr'); await p.click('#blatt [data-m="einst"]');
+  await p.waitForFunction(() => /noch nicht eingerichtet/.test(document.querySelector('#e-stimme-hinweis')?.textContent || ''));
+  assert.equal(await p.locator('#e-stimme option[value="__server"]').count(), 0);
+  assert.deepEqual(await p.$$eval('#e-stimme option', o => o.map(x => x.textContent)), ['Automatisch: beste deutsche Stimme', 'Anna (Standard) 1', 'Anna (Standard) 2']);
+  await p.evaluate(() => document.querySelector('#blatt [data-a="zu"]')?.click());
+  // Schlüssel ist jetzt da: Einstellungen erneut öffnen → Tanja steht drin und ist gewählt, ohne App-Neustart
+  ohneStimme = false;
+  await p.click('#f-mehr'); await p.click('#blatt [data-m="einst"]');
+  await p.waitForFunction(() => document.querySelector('#e-stimme')?.value === '__server', null, { timeout: 8000 });
+  assert.match(await p.textContent('#e-stimme option[value="__server"]'), /Tanja \(klaudi-Stimme\)/);
+  assert.match(await p.textContent('#e-stimme-hinweis'), /klaudi-Stimme vom Server/);
+  assert.equal(await p.evaluate(async () => (await (await import('/js/db.js')).einstellungen()).stimme), '__server');
+  // Eigene Wahl bleibt beim nächsten Öffnen erhalten
+  await p.selectOption('#e-stimme', 'com.apple.eloquence.de-DE.Anna'); await p.click('#e-ok');
+  await p.click('#f-mehr'); await p.click('#blatt [data-m="einst"]');
+  await p.waitForFunction(() => document.querySelector('#e-stimme')?.dataset.gefuellt === '1');
+  await p.waitForTimeout(500);
+  assert.equal(await p.inputValue('#e-stimme'), 'com.apple.eloquence.de-DE.Anna');
+  assert.deepEqual(fehler, []);
+  await ctx.close();
+});

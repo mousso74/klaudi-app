@@ -2,6 +2,8 @@ name = "klaudi"
 main = "src/index.js"
 compatibility_date = "2025-09-24"
 workers_dev = true
+# Im Cloudflare-Dashboard gesetzte Variablen beim Deploy nicht löschen (z.B. KUGEL_API_KEY, falls dort als Text statt als Secret eingetragen)
+keep_vars = true
 
 # Stündlich den Projektstand fortschreiben
 [triggers]

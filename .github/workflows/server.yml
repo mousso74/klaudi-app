@@ -101,6 +101,23 @@ jobs:
           echo "Antwort /api/status ohne Anmeldung: $code (401 ist richtig)"
           [ "$code" = "401" ] || { echo "::error::Server antwortet nicht wie erwartet."; exit 1; }
 
+      - name: klaudi-Stimme prüfen
+        # Zeigt nur Namen und Antwortcodes, nie Schlüssel. Bricht den Deploy nicht ab.
+        continue-on-error: true
+        working-directory: server
+        run: |
+          namen=$(npx wrangler secret list --format json 2>/dev/null | jq -r '.[].name' | tr '\n' ' ')
+          echo "Secrets im Worker: $namen"
+          case " $namen " in *" KUGEL_API_KEY "*) echo "KUGEL_API_KEY: als Secret vorhanden";; *) echo "::warning::KUGEL_API_KEY ist im Worker nicht als Secret hinterlegt (ggf. nur als Text-Variable im Dashboard).";; esac
+          token=$(curl -s -X POST "$URL/api/login" -H 'Content-Type: application/json' -d "$(jq -n --arg p "$APP_PASSWORT" '{passwort:$p, geraet:"Deploy-Prüfung"}')" | jq -r '.token // empty')
+          [ -z "$token" ] && { echo "::warning::Anmeldung für die Prüfung fehlgeschlagen."; exit 0; }
+          echo "Server-Status: $(curl -s "$URL/api/status" -H "Authorization: Bearer $token" | jq -c '{version, stimme}')"
+          code=$(curl -s -o stimme.out -w '%{http_code}' -X POST "$URL/api/stimme" -H "Authorization: Bearer $token" -H 'Content-Type: application/json' -d '{"text":"Hallo, hier ist klaudi."}')
+          if [ "$code" = "200" ]; then echo "Stimme: OK, $(stat -c %s stimme.out) Bytes, Kopf: $(head -c 4 stimme.out)"
+          else echo "::warning::Stimme antwortet mit $code: $(jq -c . stimme.out 2>/dev/null || head -c 300 stimme.out)"; fi
+          rm -f stimme.out
+          curl -s -o /dev/null -X POST "$URL/api/logout" -H "Authorization: Bearer $token"
+
       - name: Server-Adresse in die App eintragen
         run: |
           neu="export const SERVER = '$URL';"

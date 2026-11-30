@@ -7,11 +7,12 @@ import { demoDaten } from './demo.js';
 import { vormerken, allesVormerken, anmelden, abgleichen, nehmen, lokalBehalten } from './sync.js';
 import { SERVER } from './config.js';
 
-const APP_VERSION = '1.9.5';
+const APP_VERSION = '1.9.6';
 const $ = s => document.querySelector(s);
 // Vorlesen mit der in den Einstellungen gewählten Stimme und dem Tempo dieses Geräts
 // Vorlesen: Server-Stimme (KugelAudio „Tanja“), wenn eingerichtet und gewählt; sonst oder bei Fehler die Stimme des Geräts
 const SERVER_STIMME = '__server';
+const STIMM_TIPP = 'Am natürlichsten klingen die kostenlosen Premium-Stimmen: iPhone-Einstellungen → Bedienungshilfen → Gesprochene Inhalte → Stimmen → Deutsch, dort z.B. „Anna (Premium)“ oder „Helena (Erweitert)“ laden. Danach hier auswählen.';
 const serverStimmeAn = st => st === SERVER_STIMME && verbunden() && !!S.einst.stimmeServer;
 let stimmeFehlerGemeldet = '';
 async function stimmeHolen(text, tempo) {
@@ -1187,7 +1188,7 @@ function einstellungenBlatt() {
     <label class="feld"><span>Stimme (auf diesem Gerät)</span><select id="e-stimme">${e.stimmeServer && verbunden() ? `<option value="__server" ${e.stimme === '__server' ? 'selected' : ''}>Tanja (klaudi-Stimme)</option>` : ''}<option value="">Automatisch: beste deutsche Stimme</option></select></label>
     <label class="feld"><span>Tempo</span><input id="e-tempo" type="range" min="0.8" max="1.3" step="0.05" value="${e.tempo || 1}"></label>
     <div class="knoepfe"><button class="knopf" id="e-probe">${ic('i-laut')}Probe hören</button></div>
-    <p class="hinweis" id="e-stimme-hinweis">Am natürlichsten klingen die kostenlosen Premium-Stimmen: iPhone-Einstellungen → Bedienungshilfen → Gesprochene Inhalte → Stimmen → Deutsch, dort z.B. „Anna (Premium)“ oder „Helena (Erweitert)“ laden. Danach hier auswählen.</p>
+    <p class="hinweis" id="e-stimme-hinweis">${STIMM_TIPP}</p>
     ${verbunden() ? `<h3>Verbindungen</h3><div id="verb"><p class="hinweis">Lade den Stand vom Server …</p></div>` : ''}
     <h3>Nicht speichern</h3>
     ${(e.gesperrt || []).length ? (e.gesperrt || []).map((g, i) => `<div class="sperre"><span>${esc(g.name || g.tel || g.email)}${g.name && (g.tel || g.email) ? ' · ' + esc(g.tel || g.email) : ''}</span><button class="knopf klein" data-a="sperre-weg" data-i="${i}">Wieder speichern</button></div>`).join('') : '<p class="hinweis">Von niemandem ausgeschlossen. Über „Nicht speichern“ an einer Nachricht lässt sich ein Absender ausschließen.</p>'}
@@ -1208,14 +1209,29 @@ function einstellungenBlatt() {
     <div class="knoepfe">${verbunden() ? '<button class="knopf" id="e-neuladen">Dieses Gerät neu laden</button>' : '<button class="knopf" id="e-demo">Beispieldaten</button><button class="knopf" id="e-loeschen" style="color:var(--o-tief)">Alles löschen</button>'}</div>
     <p class="hinweis" style="margin-top:12px">klaudi ${APP_VERSION}</p>`);
   const lies = () => ({ ...S.einst, name: $('#e-name').value.trim(), firma: $('#e-firma').value.trim(), rolle: $('#e-rolle').value, signatur: $('#e-sig').value.trim(), stil: $('#e-stil').value.trim() === STANDARD_STIL ? '' : $('#e-stil').value.trim(), apiKey: $('#e-key') ? $('#e-key').value.trim() : S.einst.apiKey, modell: $('#e-modell').value.trim() || STANDARD_MODELL, effort: $('#e-effort').value, vorlesenAuto: $('#e-vorlesen').checked, stimme: $('#e-stimme').value, tempo: Number($('#e-tempo').value) || 1, abendfrage: abendLesen() });
-  stimmenLaden().then(liste => {
-    const sel = $('#e-stimme'); if (!sel) return;
-    sel.innerHTML = (S.einst.stimmeServer && verbunden() ? `<option value="${SERVER_STIMME}" ${S.einst.stimme === SERVER_STIMME ? 'selected' : ''}>Tanja (klaudi-Stimme)</option>` : '')
-      + '<option value="">Automatisch: beste deutsche Stimme</option>' + liste.map((v, i) => { const n = stimmName(v), gleich = liste.filter(x => stimmName(x) === n), nr = gleich.length > 1 ? ' ' + (gleich.indexOf(v) + 1) : '';
-      return `<option value="${esc(v.voiceURI)}" ${v.voiceURI === S.einst.stimme ? 'selected' : ''}>${esc(n + nr)}</option>`; }).join('');
-    if (!liste.length) $('#e-stimme-hinweis').textContent = 'Auf diesem Gerät gibt es keine deutsche Stimme. ' + $('#e-stimme-hinweis').textContent;
-    else if (!liste.some(v => stimmQualitaet(v))) $('#e-stimme-hinweis').classList.add('warn');
-  });
+  // Stimmenliste: Tanja (wenn der Server sie anbietet), Automatisch, dann die Stimmen des Geräts
+  let geraeteStimmen = null;
+  const stimmenFuellen = () => {
+    const sel = $('#e-stimme'); if (!sel || !geraeteStimmen) return;
+    const liste = geraeteStimmen, gewaehlt = sel.dataset.geaendert ? sel.value : S.einst.stimme;
+    const server = S.einst.stimmeServer && verbunden();
+    sel.innerHTML = (server ? `<option value="${SERVER_STIMME}">Tanja (klaudi-Stimme)</option>` : '')
+      + '<option value="">Automatisch: beste deutsche Stimme</option>' + liste.map(v => { const n = stimmName(v), gleich = liste.filter(x => stimmName(x) === n), nr = gleich.length > 1 ? ' ' + (gleich.indexOf(v) + 1) : '';
+      return `<option value="${esc(v.voiceURI)}">${esc(n + nr)}</option>`; }).join('');
+    sel.value = [...sel.options].some(o => o.value === gewaehlt) ? gewaehlt : '';
+    sel.dataset.gefuellt = '1';
+    const h = $('#e-stimme-hinweis'); if (!h) return;
+    h.classList.remove('warn');
+    if (server) h.textContent = 'Tanja ist die klaudi-Stimme vom Server und klingt am natürlichsten. Antwortet der Server nicht, liest die Stimme des Geräts vor.';
+    else {
+      h.textContent = (verbunden() && S.einst.stimmeServerFehlt ? 'Die klaudi-Stimme (Tanja) ist auf dem Server noch nicht eingerichtet. ' : '') + (!liste.length ? 'Auf diesem Gerät gibt es keine deutsche Stimme. ' : '') + STIMM_TIPP;
+      if (liste.length && !liste.some(v => stimmQualitaet(v))) h.classList.add('warn');
+    }
+  };
+  $('#e-stimme').onchange = e => { e.target.dataset.geaendert = '1'; };
+  stimmenLaden().then(liste => { geraeteStimmen = liste; stimmenFuellen(); });
+  // Beim Öffnen frisch beim Server nachfragen, ob die klaudi-Stimme da ist (ohne App-Neustart)
+  if (verbunden()) faehigkeitenHolen({ still: true }).then(() => stimmenFuellen());
   if (verbunden()) verbindungenLaden();
   $('#e-probe').onclick = () => { if (liestVor()) return vorlesenStopp(); if (!vorlesen('Guten Morgen. Erika Elektro schreibt: Das Kabel im Erdgeschoss liegt, die Abnahme kann am Freitag um acht Uhr kommen.', { stimme: $('#e-stimme').value, tempo: $('#e-tempo').value })) toast('Vorlesen geht auf diesem Gerät nicht.'); };
   const abendLesen = () => { const an = $('#e-abend').checked, uhrzeit = $('#e-abend-zeit').value || '18:30', a = S.einst.abendfrage || {}; return { an, uhrzeit, seit: an && a.an && a.seit ? a.seit : isoTag(new Date()) }; };
@@ -1379,7 +1395,8 @@ async function neueNachrichtenEinordnen() {
   }
   if (meine) toast(`${meine} neue Nachricht${meine > 1 ? 'en' : ''}.`);
 }
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') synchronisieren(); });
+// Das iPhone startet die App vom Home-Bildschirm oft nicht neu, sondern holt sie nur nach vorn: dann auch die Serverfähigkeiten auffrischen
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { synchronisieren(); faehigkeitenHolen(); } });
 
 // Selbst gesendete Nachrichten (vom Handy über WhatsApp, aus Gmail „Gesendet“): ohne Claude und ohne Rückfrage in den Verlauf.
 // Kontakt über Nummer/Adresse, Projekt über das laufende Gespräch; was aus klaudi gesendet wurde, wird nicht doppelt geführt.
@@ -1654,14 +1671,14 @@ function korrigieren(e, i) {
   };
 }
 
-// Serverfähigkeiten auffrischen (WhatsApp, Unipile, Server-Stimme)
-function faehigkeitenHolen() {
+// Serverfähigkeiten auffrischen (WhatsApp, Unipile, Server-Stimme); still: ohne Neuzeichnen (z.B. aus den Einstellungen)
+function faehigkeitenHolen({ still = false } = {}) {
   if (!verbunden()) return Promise.resolve();
   return worker('/api/status').then(st => {
-    const neu = { whatsapp: !!st.whatsapp, unipile: !!st.unipile, stimmeServer: !!st.stimme };
+    const neu = { whatsapp: !!st.whatsapp, unipile: !!st.unipile, stimmeServer: !!st.stimme, stimmeServerFehlt: !st.stimme };
     // Server-Stimme zum ersten Mal da: einmal als Vorlese-Stimme setzen (in den Einstellungen änderbar)
     if (neu.stimmeServer && !S.einst.stimmeServerGesehen) Object.assign(neu, { stimme: SERVER_STIMME, stimmeServerGesehen: true });
-    if (Object.keys(neu).some(k => neu[k] !== S.einst[k])) return einstellungenSpeichern({ ...S.einst, ...neu }).then(e => { S.einst = e; render(); });
+    if (Object.keys(neu).some(k => neu[k] !== S.einst[k])) return einstellungenSpeichern({ ...S.einst, ...neu }).then(e => { S.einst = e; if (!still) render(); });
   }).catch(() => {});
 }
 
