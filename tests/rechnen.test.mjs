@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ostern, feiertageBayern, feiertag, kw, kwFaelligkeit, wochentagFehler, kollisionen, vorlagePruefen, e164, regelZuordnung, zone, treffer, kalenderHilfe } from '../js/rechnen.js';
+import { ostern, feiertageBayern, feiertag, kw, kwFaelligkeit, wochentagFehler, kollisionen, vorlagePruefen, e164, regelZuordnung, zone, treffer, kalenderHilfe, kontaktDatenImText } from '../js/rechnen.js';
 
 test('Ostern und Feiertage Bayern', () => {
   assert.equal(ostern(2026).toISOString().slice(0, 10), '2026-04-05');
@@ -194,4 +194,12 @@ test('Projektstand: nur zugeordnete Nachrichten, Fortschreiben, Hand-Aussagen bl
   // Widerspruch: Text bleibt, wird markiert
   n = standAnwenden(p, { punkte: [{ thema: 'x', text: 'egal', quellen: [], von_hand_id: 'h1', widerspruch: true, hinweis: 'Estrich erst am 20.12. trocken' }] }, { eintraege: [], alleIds: [] });
   assert.equal(n.stand.punkte[0].text, 'Estrich trocknet bis 10.12.'); assert.equal(n.stand.punkte[0].widerspruch, true); assert.match(n.stand.punkte[0].hinweis, /20\.12\./);
+});
+
+test('Kontaktdaten aus der Nachricht: nur was beim Kontakt fehlt, keine Beträge oder Daten als Nummer', () => {
+  const k = { tel: '+491701234567', emails: ['alt@muster.de'] };
+  const r = kontaktDatenImText(['Hier meine Mail: Max.Muster@Muster-Bau.de. Büro 089 12345678, mobil 0170 1234567', 'Rechnung vom 2026-11-30 über 12.500,00 €, alt@muster.de'], k);
+  assert.deepEqual(r.emails, ['max.muster@muster-bau.de']);
+  assert.deepEqual(r.tels, ['+498912345678']);
+  assert.deepEqual(kontaktDatenImText(['Danke, passt so.'], k), { emails: [], tels: [] });
 });

@@ -136,6 +136,15 @@ export const hatNummer = (k, tel) => !!tel && nummernVon(k).includes(e164(tel));
 export const hatAdresse = (k, mail) => !!mail && adressenVon(k).includes(String(mail).trim().toLowerCase());
 // Sammeladressen und Zentralnummern gehören zur Firma, nicht zu einer Person: nie automatisch zusammenführen
 export const istSammeladresse = m => /^(info|office|buero|büro|kontakt|mail|post|service|verwaltung|zentrale|team|hallo|hello|rechnung|rechnungen|buchhaltung|einkauf|vertrieb|auftrag|anfrage|empfang|support|noreply|no-reply|bauleitung|projekt|projekte)[.\-_\d]*@/i.test(String(m || '').trim());
+// Neue Kontaktdaten aus einer Nachricht (z.B. „meine Mail ist …“): nur was beim Kontakt noch fehlt
+export function kontaktDatenImText(texte, k) {
+  const t = [].concat(texte || []).map(x => String(x || '')).join('\n');
+  const mails = einmalig((t.match(/[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}/gi) || []).map(m => m.toLowerCase().replace(/\.$/, '')))
+    .filter(m => !hatAdresse(k, m));
+  const tels = einmalig((t.match(/(?:\+|\b00)49[\d \/()-]{8,18}\d|\b0[1-9][\d \/-]{7,16}\d/g) || []).map(e164))
+    .filter(n => /^\+49\d{9,12}$/.test(n) && !hatNummer(k, n));
+  return { emails: mails, tels };
+}
 export const istMobil = t => /^\+491[5-7]\d{7,}$/.test(e164(t));
 const ohneTitel = s => norm(s).split(' ').filter(w => w.length > 1 && !['herr', 'frau', 'dr', 'dipl', 'ing', 'gmbh', 'co', 'kg', 'mbh', 'ag', 'ug', 'gbr'].includes(w));
 

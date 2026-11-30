@@ -134,6 +134,7 @@ textarea.entwurf{width:100%;border:1.5px solid var(--o);outline:0;resize:vertica
 .blatt h2 button{width:36px;height:36px;border-radius:50%;background:var(--fl);display:flex;align-items:center;justify-content:center}
 .blatt h2 button svg{width:16px;height:16px}
 .blatt h3{font-size:.95em;color:var(--l);margin:16px 0 6px}
+.blatt h3 small.dezent{font-weight:400;font-size:.85em;margin-left:6px}
 .blatt p{margin:6px 0}
 .feld{display:flex;flex-direction:column;gap:5px;margin:10px 0}
 .feld>span{font-size:.85em;font-weight:650;color:var(--l)}

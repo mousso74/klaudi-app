@@ -417,6 +417,45 @@ test('Aufgaben: Tippen öffnet, Erledigt mit Rückgängig, erledigte eingeklappt
   await ctx.close();
 });
 
+test('Nachricht mit neuer Mail-Adresse: Kontakt mit einem Tipp ergänzen statt Aufgabe, Aufgaben antippbar, klare Knöpfe', async () => {
+  const { ctx, p } = await geraet();
+  const aufg = () => p.evaluate(async () => (await import('/js/db.js')).db.alle('aufgaben'));
+  p.antwort = (b, art) => art === 'stand' ? { punkte: [] } : vorlage({ projekt_id: 'p_a', kontakt_id: 'k_1', titel: 'Neue Mail-Adresse', zusammenfassung: 'Erika schickt ihre neue Mail-Adresse.', sicherheit: 0.95,
+    vermerke: [{ art: 'Info', text: 'Neue Mail: erika.neu@elektro-test.de' }], aufgaben: [{ text: 'E-Mail erika.neu@elektro-test.de beim Kontakt hinterlegen', faellig: '' }, { text: 'Angebot Elektro prüfen', faellig: '' }] });
+  await erfassen(p, { von: 'Erika Elektro', text: 'Meine neue Mail ist erika.neu@elektro-test.de' });
+  await warteBis(async () => (await eingang(p)).some(e => e.status === 'vorgelegt'));
+  await p.click('[data-a="eingang"]:has-text("Erika Elektro")');
+  // Vor dem Übernehmen: Vorschau mit Hinweis, Kontakt ergänzen mit einem Tipp
+  await text(p, 'werden beim Übernehmen angelegt');
+  assert.equal(await p.locator('#blatt [data-a="kd-ok"]').count(), 1, 'bekannte Nummer und Adresse nicht nochmal');
+  assert.equal(await p.locator('#blatt [data-a="erledigen"]').innerText(), 'Übernehmen & erledigt');
+  assert.match(await p.locator('#blatt [data-a="neu-ordnen"]').innerText(), /neu einordnen/);
+  await p.click('#blatt [data-a="kd-ok"]');
+  await text(p, 'Aufgabe abgehakt');
+  const k = (await p.evaluate(async () => (await import('/js/db.js')).db.alle('kontakte'))).find(x => x.id === 'k_1');
+  assert.equal(k.email, 'erika@example.com'); assert.deepEqual(k.emails, ['erika.neu@elektro-test.de']);
+  assert.equal(await p.locator('#blatt [data-a="kd-ok"]').count(), 0);
+  assert.equal(await p.locator('#blatt').getByText('beim Kontakt hinterlegen').count(), 0, 'Vorschlag fällt weg');
+  // Übernehmen legt nur die echte Aufgabe an
+  await p.click('#blatt [data-a="erledigen"]');
+  await warteBis(async () => (await aufg()).length === 1);
+  assert.equal((await aufg())[0].text, 'Angebot Elektro prüfen');
+  // Wieder öffnen (über den Verlauf im Projekt): „Fertig“, Aufgabe antippbar, Erledigt führt zurück zur Nachricht
+  await p.click('[data-a="projekt"]:has-text("Testhaus Alpha")');
+  await p.click('details.klapp summary:has-text("Verlauf")');
+  await p.click('details.klapp [data-a="eingang"]:has-text("Erika Elektro")');
+  await sichtbar(p, '#blatt [data-a="aufgabe"]:has-text("Angebot Elektro prüfen")');
+  assert.equal(await p.locator('#blatt [data-a="erledigen"]').innerText(), 'Fertig');
+  await p.click('#blatt [data-a="aufgabe"]:has-text("Angebot Elektro prüfen")');
+  await p.click('#au-ok');
+  await sichtbar(p, '#blatt [data-a="erledigen"]');
+  assert.ok((await aufg())[0].erledigt);
+  await p.click('#blatt [data-a="erledigen"]');
+  await warteBis(async () => await p.locator('#blatt').isHidden());
+  assert.deepEqual(p.fehler, []);
+  await ctx.close();
+});
+
 test('Doppelte Kontakte: gleiche Handynummer automatisch, gleicher Name als Vorschlag, Beteiligte nur einmal', async () => {
   const { ctx, p } = await geraet();
   await p.evaluate(async () => {

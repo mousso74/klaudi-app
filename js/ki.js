@@ -75,6 +75,7 @@ Regeln für die Zuordnung (die Zuordnung ist das Wichtigste, eine falsche Ablage
 - Betrifft eine Verschiebung oder Änderung mehrere Beteiligte eines Projekts, lege für JEDEN betroffenen Beteiligten einen eigenen Entwurf an (Kanal nach vorhandener Nummer/Adresse: WhatsApp bevorzugt, sonst E-Mail).
 - Mailbox: Chip „Rückruf“, Entwurf mit Kanal tel enthält Stichpunkte für das Rückrufgespräch. Wenn Rückruf zeitlich gewünscht, Termin „Rückruf …“ anlegen.
 - Sprachnotiz vom Chef selbst (Absender „ich“): Das ist ein Diktat oder Auftrag. Halte Änderungen/Entscheidungen als Vermerke fest, lege Termine/Aufgaben an und schreibe Entwürfe nur, wenn er jemanden informieren will oder es offensichtlich nötig ist.
+- Aufgaben nur für Dinge, die der Chef draußen tun muss. Keine Aufgaben für das, was die App selbst erledigt: Kontaktdaten hinterlegen (neue Mail-Adressen und Nummern erkennt die App und bietet sie zum Speichern an), zuordnen, ablegen, Termin eintragen.
 - Fotos: beschreibe kurz, was zu sehen ist (z.B. Mangel), als Vermerk.
 - Projektspezifische Regeln unbedingt einhalten.
 
