@@ -1,13 +1,22 @@
 import { db, einstellungen, einstellungenSpeichern, neueId, exportieren, importieren } from './db.js';
 import { ordnen, ueberarbeiten, sprechen, schluesselTesten, fehlerText, STANDARD_MODELL, STANDARD_STIL } from './ki.js';
 import { regelZuordnung, zone, treffer, e164, kollisionen } from './rechnen.js';
-import { esc, KANAELE, ROLLEN, kuerzel, zeitKurz, isoTag, langDatum, wt, terminStart, sendeLink, bildVerkleinern, ics, dateiTeilenOderLaden, spracheStarten, vorlesen, vorlesenStopp } from './hilfen.js';
+import { esc, KANAELE, ROLLEN, kuerzel, zeitKurz, isoTag, langDatum, wt, terminStart, sendeLink, bildVerkleinern, ics, dateiTeilenOderLaden, spracheStarten, vorlesen as vorlesenRoh, vorlesenStopp, liestVor, deutscheStimmen, stimmenLaden } from './hilfen.js';
 import { demoDaten } from './demo.js';
 import { vormerken, allesVormerken, anmelden, abgleichen, nehmen, lokalBehalten } from './sync.js';
 import { SERVER } from './config.js';
 
-const APP_VERSION = '1.5.1';
+const APP_VERSION = '1.6.0';
 const $ = s => document.querySelector(s);
+// Vorlesen mit der in den Einstellungen gewählten Stimme und dem Tempo dieses Geräts
+const vorlesen = (text, opt = {}) => vorlesenRoh(text, { stimme: S.einst.stimme || '', tempo: S.einst.tempo || 1, ...opt });
+const laut = (id, titel = 'Vorlesen') => `<button class="laut" data-a="vorlesen" data-id="${id}" aria-label="${titel}" title="${titel}">${ic('i-laut')}</button>`;
+function vorleseText(e) {
+  const v = e.vorlage, name = kontakt(e.kontaktId)?.name || e.von || (e.kanal === 'memo' ? 'Deine Notiz' : 'Unbekannt');
+  const inhalt = v?.zusammenfassung && (e.text || '').length > 300 ? v.zusammenfassung : (e.text || v?.zusammenfassung || '');
+  const entwurf = (v?.entwuerfe || []).find(x => !x.gesendet);
+  return `${KANAELE[e.kanal]?.name || 'Nachricht'} von ${name}. ${inhalt.replace(/^\[(Sprachnachricht|Mailbox)\]\s*/, '')}${entwurf ? ` Vorschlag für die Antwort an ${entwurf.empfaenger}: ${entwurf.text}` : ''}`;
+}
 
 // Datenbank blockiert (klaudi in einem anderen Tab/Fenster noch offen): deutlicher Hinweis statt stillem Hängen
 addEventListener('klaudi-db', ev => {
@@ -164,7 +173,7 @@ function vorlageKarte(e) {
   }
   const kk = offeneEntwuerfe.length > 1 ? `${offeneEntwuerfe.length} Beteiligte betroffen` : offeneEntwuerfe.length ? 'Antwort liegt bereit' : 'Verstanden';
   return `<div class="karte">
-    <p class="kk">${esc(kk)}</p><b class="kt">${esc(v.titel || '')}${p ? ` <small style="color:var(--l);font-weight:600">· ${esc(p.name)}</small>` : ''}</b>
+    <p class="kk kk-laut"><span>${esc(kk)}</span>${laut(e.id)}</p><b class="kt">${esc(v.titel || '')}${p ? ` <small style="color:var(--l);font-weight:600">· ${esc(p.name)}</small>` : ''}</b>
     ${mitte}${warnHinweis(v)}
     <div class="knoepfe"><button class="knopf" data-a="eingang" data-id="${e.id}">${offeneEntwuerfe.length > 1 ? 'Einzeln ansehen' : 'Bearbeiten'}</button><button class="knopf ja" data-a="schnell" data-id="${e.id}">${offeneEntwuerfe.length ? 'Ja, senden' : 'Ja, ablegen'}</button></div>
   </div>`;
@@ -356,7 +365,7 @@ function zeigeEingang(id) {
   let h = kopfBlatt(v?.titel || KANAELE[e.kanal]?.name || 'Eingang');
   h += `<div class="zeile">${avatar(name, e.kanal)}<span class="txt"><b>${esc(e.richtung === 'aus' ? 'Du an ' + name : name)}</b><small>${esc(KANAELE[e.kanal]?.name)} · ${new Date(e.zeit).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' })}</small></span></div>`;
   if (e.status === 'erledigt' && e.richtung !== 'aus') h += `<p class="erledigt">${ic('i-haken')}Schon erledigt${e.erledigt ? ' ' + zeitKurz(e.erledigt) : ''}</p>`;
-  if (e.text) h += `<div class="entwurf">${esc(e.text)}</div><div class="knoepfe"><button class="knopf klein" data-a="vorlesen" data-id="${e.id}">Vorlesen</button></div>`;
+  if (e.text) h += `<div class="entwurf">${esc(e.text)}</div><div class="knoepfe"><button class="knopf klein" data-a="vorlesen" data-id="${e.id}">${ic('i-laut')}Vorlesen</button></div>`;
   if (e.fotos?.length) h += `<div class="fotos" style="margin-top:8px">${e.fotos.map(f => `<img src="${f}" alt="">`).join('')}</div>`;
   if (e.status === 'abgelegt' && !e.gelesen) setTimeout(() => gelesenMarkieren([e]), 800);
 
@@ -621,12 +630,12 @@ function sprechErgebnis(gesagt, r) {
   if (r.art === 'frage') {
     const q = (r.quellen || []).filter(x => S.eingang.some(e => e.id === x.eingang_id));
     blatt(kopfBlatt('Antwort') + oben + `<div class="antwort">${esc(r.antwort)}</div>
-      <div class="knoepfe"><button class="knopf" id="r-vorlesen">Vorlesen</button><button class="knopf ja" id="r-weiter">${ic('i-mic')}Weiter fragen</button></div>
+      <div class="knoepfe"><button class="knopf" id="r-vorlesen">${ic('i-laut')}Vorlesen</button><button class="knopf ja" id="r-weiter">${ic('i-mic')}Weiter fragen</button></div>
       ${q.length ? `<h3>Quelle</h3>` + q.map(x => { const e = S.eingang.find(y => y.id === x.eingang_id); return `<button class="zeile" data-a="eingang" data-id="${e.id}">${avatar(kontakt(e.kontaktId)?.name || e.von || 'Notiz', e.kanal)}<span class="txt"><b>${esc(x.beschreibung)}</b><small>${esc([projekt(e.projektId)?.name, zeitKurz(e.zeit)].filter(Boolean).join(' · '))}</small></span></button>`; }).join('') : `<p class="hinweis">Ohne Quelle: Das steht so nicht in deinen Nachrichten.</p>`}`,
       { beiSchliessen: vorlesenStopp });
-    $('#r-vorlesen').onclick = () => { if (!vorlesen(r.antwort)) toast('Vorlesen geht auf diesem Gerät nicht.'); };
+    $('#r-vorlesen').onclick = () => { if (liestVor()) return vorlesenStopp(); if (!vorlesen(r.antwort)) toast('Vorlesen geht auf diesem Gerät nicht.'); };
     $('#r-weiter').onclick = () => sprechModus();
-    if (S.einst.vorlesenAuto) vorlesen(r.antwort);
+    if (S.einst.vorlesenAuto !== false) vorlesen(r.antwort);
     return;
   }
   if (r.art === 'nachricht') {
@@ -870,7 +879,12 @@ function einstellungenBlatt() {
     <h3>Abläufe</h3>
     <label class="schalter"><input type="checkbox" id="e-abend" ${e.abendfrage?.an ? 'checked' : ''}><span>Abendfrage: täglich fragen, ob vom Tag noch etwas festzuhalten ist</span></label>
     <label class="feld"><span>Uhrzeit der Abendfrage</span><input id="e-abend-zeit" type="time" value="${esc(e.abendfrage?.uhrzeit || '18:30')}"></label>
-    <label class="schalter"><input type="checkbox" id="e-vorlesen" ${e.vorlesenAuto ? 'checked' : ''}><span>Antworten auf Fragen automatisch vorlesen</span></label>
+    <h3>Vorlesen</h3>
+    <label class="schalter"><input type="checkbox" id="e-vorlesen" ${e.vorlesenAuto !== false ? 'checked' : ''}><span>Antworten auf Fragen per Sprache automatisch vorlesen</span></label>
+    <label class="feld"><span>Stimme (auf diesem Gerät)</span><select id="e-stimme"><option value="">Automatisch: beste deutsche Stimme</option></select></label>
+    <label class="feld"><span>Tempo</span><input id="e-tempo" type="range" min="0.8" max="1.3" step="0.05" value="${e.tempo || 1}"></label>
+    <div class="knoepfe"><button class="knopf" id="e-probe">${ic('i-laut')}Probe hören</button></div>
+    <p class="hinweis" id="e-stimme-hinweis">Am natürlichsten klingen die kostenlosen Premium-Stimmen: iPhone-Einstellungen → Bedienungshilfen → Gesprochene Inhalte → Stimmen → Deutsch, dort z.B. „Anna (Premium)“ oder „Helena (Erweitert)“ laden. Danach hier auswählen.</p>
     ${verbunden() && S.einst.unipile ? `<div class="knoepfe"><button class="knopf" data-a="unipile">${ic('i-wa')}WhatsApp über Unipile empfangen</button></div>` : ''}
     ${verbunden() ? `<div class="knoepfe"><button class="knopf" data-a="gmail">${ic('i-mail')}Gmail verbinden</button></div><p class="hinweis">Neue Mails aus deinem Posteingang kommen von selbst in klaudi, Mailbox-Nachrichten als Mail mit Aufnahme werden abgeschrieben.</p>` : ''}
     ${verbunden() ? `<div class="knoepfe"><button class="knopf" data-a="kal-abo">${ic('i-kal')}iPhone-Kalender abonnieren</button></div><p class="hinweis">Mit Abo erinnert der iPhone-Kalender an Termine und stellt die Abendfrage.</p>` : ''}
@@ -892,7 +906,14 @@ function einstellungenBlatt() {
     <div class="knoepfe"><button class="knopf" id="e-export">Backup sichern</button><label class="knopf">Backup laden<input id="e-import" type="file" accept="application/json,.json" hidden></label></div>
     <div class="knoepfe">${verbunden() ? '<button class="knopf" id="e-neuladen">Dieses Gerät neu laden</button>' : '<button class="knopf" id="e-demo">Beispieldaten</button><button class="knopf" id="e-loeschen" style="color:var(--o-tief)">Alles löschen</button>'}</div>
     <p class="hinweis" style="margin-top:12px">klaudi ${APP_VERSION}</p>`);
-  const lies = () => ({ ...S.einst, name: $('#e-name').value.trim(), firma: $('#e-firma').value.trim(), rolle: $('#e-rolle').value, signatur: $('#e-sig').value.trim(), stil: $('#e-stil').value.trim() === STANDARD_STIL ? '' : $('#e-stil').value.trim(), apiKey: $('#e-key') ? $('#e-key').value.trim() : S.einst.apiKey, modell: $('#e-modell').value.trim() || STANDARD_MODELL, effort: $('#e-effort').value, vorlesenAuto: $('#e-vorlesen').checked, abendfrage: abendLesen() });
+  const lies = () => ({ ...S.einst, name: $('#e-name').value.trim(), firma: $('#e-firma').value.trim(), rolle: $('#e-rolle').value, signatur: $('#e-sig').value.trim(), stil: $('#e-stil').value.trim() === STANDARD_STIL ? '' : $('#e-stil').value.trim(), apiKey: $('#e-key') ? $('#e-key').value.trim() : S.einst.apiKey, modell: $('#e-modell').value.trim() || STANDARD_MODELL, effort: $('#e-effort').value, vorlesenAuto: $('#e-vorlesen').checked, stimme: $('#e-stimme').value, tempo: Number($('#e-tempo').value) || 1, abendfrage: abendLesen() });
+  stimmenLaden().then(liste => {
+    const sel = $('#e-stimme'); if (!sel) return;
+    sel.innerHTML = '<option value="">Automatisch: beste deutsche Stimme</option>' + liste.map(v => `<option value="${esc(v.voiceURI)}" ${v.voiceURI === S.einst.stimme ? 'selected' : ''}>${esc(v.name)}${/premium|erweitert|enhanced/i.test(v.name) ? '' : ' (Standard)'}</option>`).join('');
+    if (!liste.length) $('#e-stimme-hinweis').textContent = 'Auf diesem Gerät gibt es keine deutsche Stimme. ' + $('#e-stimme-hinweis').textContent;
+    else if (!liste.some(v => /premium|erweitert|enhanced/i.test(v.name))) $('#e-stimme-hinweis').classList.add('warn');
+  });
+  $('#e-probe').onclick = () => { if (liestVor()) return vorlesenStopp(); if (!vorlesenRoh('Guten Morgen. Erika Elektro schreibt: Das Kabel im Erdgeschoss liegt, die Abnahme kann am Freitag um acht Uhr kommen.', { stimme: $('#e-stimme').value, tempo: $('#e-tempo').value })) toast('Vorlesen geht auf diesem Gerät nicht.'); };
   const abendLesen = () => { const an = $('#e-abend').checked, uhrzeit = $('#e-abend-zeit').value || '18:30', a = S.einst.abendfrage || {}; return { an, uhrzeit, seit: an && a.an && a.seit ? a.seit : isoTag(new Date()) }; };
   $('#e-ok').onclick = async () => { await einstSpeichern(lies()); toast('Gespeichert.'); blattZu(); render(); };
   $('#e-sync') && ($('#e-sync').onclick = () => { blattZu(); synchronisieren(true); });
@@ -1149,7 +1170,13 @@ document.addEventListener('click', async ev => {
     case 'woche': { const d = new Date(S.tagAuswahl + 'T12:00:00'); d.setDate(d.getDate() + +b.dataset.d); S.tagAuswahl = isoTag(d); render(); break; }
     case 'tag-ics': kalenderExport(S.termine.filter(t => t.datum === S.tagAuswahl)); break;
     case 'neu-ordnen': { const e = S.eingang.find(x => x.id === id); await zuordnungAnwenden(e); e.vorlage = null; einordnen(e); zeigeEingang(id); break; }
-    case 'vorlesen': { const e = S.eingang.find(x => x.id === id); if (!vorlesen([e.vorlage?.zusammenfassung && e.text?.length > 400 ? e.vorlage.zusammenfassung : e.text].join(' '))) toast('Vorlesen geht auf diesem Gerät nicht.'); break; }
+    case 'vorlesen': {
+      ev.stopPropagation();
+      if (liestVor()) { vorlesenStopp(); document.querySelectorAll('.laut.an').forEach(x => x.classList.remove('an')); break; } // zweites Tippen: Stopp
+      const e = S.eingang.find(x => x.id === id); if (!e) break;
+      if (!vorlesen(vorleseText(e), { beiEnde: () => b.classList.remove('an') })) { toast('Vorlesen geht auf diesem Gerät nicht.'); break; }
+      b.classList.add('an'); break;
+    }
     case 'rf-wahl': { const e = S.eingang.find(x => x.id === id); blattZu(); await rueckfrageAntwort(e, b.dataset.p); break; }
     case 'rf-keine': { const e = S.eingang.find(x => x.id === id); e.status = 'nichtzugeordnet'; await speichern('eingang', e); blattZu(); render(); break; }
     case 'rf-sprechen': rueckfrageSprechen(S.eingang.find(x => x.id === id)); break;

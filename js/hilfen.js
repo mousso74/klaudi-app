@@ -136,14 +136,32 @@ export function spracheStarten({ beiText, beiEnde, beiFehler }) {
 
 // Vorlesen (Sprachausgabe des Geräts, deutsch). Gibt false zurück, wenn nicht verfügbar.
 let sprecher = null;
-export function vorlesen(text, { beiEnde } = {}) {
+// Deutsche Stimmen des Geräts, beste zuerst (Premium/Erweitert klingen deutlich natürlicher als die Standardstimme)
+const GUT = /premium|erweitert|enhanced|neural|natural/i, BEKANNT = /anna|helena|petra|markus|yannick|viktor|marlene|katja|conrad|vicki/i;
+export function deutscheStimmen() {
+  if (!('speechSynthesis' in window)) return [];
+  const rang = v => (GUT.test(v.name) ? 0 : 2) + (BEKANNT.test(v.name) ? 0 : 1) + (v.lang === 'de-DE' ? 0 : 0.5) + (v.localService === false ? 0.2 : 0);
+  return speechSynthesis.getVoices().filter(v => /^de(-|_|$)/i.test(v.lang || '')).sort((a, b) => rang(a) - rang(b) || a.name.localeCompare(b.name));
+}
+// iOS lädt die Stimmenliste verzögert: einmal anstoßen, dann ist sie beim nächsten Aufruf da
+export function stimmenLaden() {
+  return new Promise(ok => {
+    if (!('speechSynthesis' in window)) return ok([]);
+    if (speechSynthesis.getVoices().length) return ok(deutscheStimmen());
+    const fertig = () => ok(deutscheStimmen());
+    speechSynthesis.addEventListener?.('voiceschanged', fertig, { once: true });
+    setTimeout(fertig, 1500);
+  });
+}
+export function vorlesen(text, { beiEnde, stimme = '', tempo = 1 } = {}) {
   if (!('speechSynthesis' in window)) return false;
   speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(String(text || ''));
-  u.lang = 'de-DE'; u.rate = 1.02;
-  const stimme = speechSynthesis.getVoices().find(v => v.lang?.startsWith('de') && /Anna|Helena|Markus|Premium|Enhanced/i.test(v.name)) || speechSynthesis.getVoices().find(v => v.lang?.startsWith('de'));
-  if (stimme) u.voice = stimme;
-  u.onend = () => { sprecher = null; beiEnde?.(); };
+  u.lang = 'de-DE'; u.rate = Math.min(1.5, Math.max(0.6, Number(tempo) || 1));
+  const alle = deutscheStimmen();
+  const v = (stimme && alle.find(x => x.voiceURI === stimme || x.name === stimme)) || alle[0];
+  if (v) { u.voice = v; u.lang = v.lang; }
+  u.onend = u.onerror = () => { if (sprecher === u) sprecher = null; beiEnde?.(); };
   sprecher = u;
   speechSynthesis.speak(u);
   return true;

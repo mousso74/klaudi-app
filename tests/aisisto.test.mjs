@@ -21,9 +21,10 @@ const vorlage = x => ({ ...LEER, ...x });
 const isoIn = tage => new Date(Date.now() + tage * 864e5).toISOString().slice(0, 10);
 
 // Gerät mit lokalem Schlüssel und Startpaket; jede Claude-Anfrage geht an `antwort(body, art)`
-async function geraet() {
+async function geraet({ init } = {}) {
   const ctx = await browser.newContext({ ...devices['iPhone 14'], deviceScaleFactor: 1, acceptDownloads: true });
   const p = await ctx.newPage();
+  if (init) await p.addInitScript(init);
   p.fehler = []; p.claude = []; p.antwort = () => LEER;
   p.on('pageerror', e => p.fehler.push(e.message));
   p.on('console', m => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) p.fehler.push(m.text()); });
@@ -259,6 +260,56 @@ test('Suche über Name, Straße, Nummer; Archiv; Abendfrage; Einstellungen', asy
   await sichtbar(p, '#blatt.dunkel .zuhoeren');
   const breit = await p.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   assert.ok(breit <= 0, 'kein horizontales Scrollen');
+  assert.deepEqual(p.fehler, []);
+  await ctx.close();
+});
+
+// Sprachausgabe des Geräts nachgebildet: Stimmen wie auf einem iPhone mit geladener Premium-Stimme
+const SPRACHE = () => {
+  window.__gesagt = []; window.__stopp = 0;
+  const stimmen = [{ name: 'Samantha', lang: 'en-US', voiceURI: 'sam' }, { name: 'Anna', lang: 'de-DE', voiceURI: 'com.apple.voice.compact.de-DE.Anna' },
+    { name: 'Anna (Premium)', lang: 'de-DE', voiceURI: 'com.apple.voice.premium.de-DE.Anna' }, { name: 'Markus', lang: 'de-DE', voiceURI: 'markus' }];
+  window.SpeechSynthesisUtterance = class { constructor(t) { this.text = t; } };
+  const ss = { getVoices: () => stimmen, speak: u => { window.__gesagt.push({ text: u.text, stimme: u.voice?.voiceURI, tempo: u.rate, lang: u.lang }); ss._u = u; }, cancel: () => { window.__stopp++; }, addEventListener() {} };
+  Object.defineProperty(window, 'speechSynthesis', { value: ss, configurable: true });
+};
+
+test('Vorlesen: Knopf an jeder Vorlage, beste Stimme automatisch, Stimme und Tempo wählbar, zweites Tippen stoppt', async () => {
+  const { ctx, p } = await geraet({ init: SPRACHE });
+  p.antwort = () => vorlage({ projekt_id: 'p_a', kontakt_id: 'k_1', titel: 'Abnahme', zusammenfassung: 'Erika fragt, ob die Abnahme Freitag passt.', sicherheit: 0.95, antwort_noetig: true,
+    entwuerfe: [{ kontakt_id: 'k_1', empfaenger: 'Erika Elektro', kanal: 'wa', betreff: '', text: 'Freitag passt.' }] });
+  await erfassen(p, { von: 'Erika Elektro', text: 'Passt Freitag für die Abnahme?' });
+  await sichtbar(p, '.karte .laut');
+  await p.click('.karte .laut');
+  let g = await p.evaluate(() => window.__gesagt.at(-1));
+  assert.equal(g.text, 'WhatsApp von Erika Elektro. Passt Freitag für die Abnahme? Vorschlag für die Antwort an Erika Elektro: Freitag passt.');
+  assert.equal(g.stimme, 'com.apple.voice.premium.de-DE.Anna', 'Premium-Stimme zuerst');
+  assert.equal(await p.locator('.karte .laut.an').count(), 1);
+  // zweites Tippen stoppt
+  const stopp = await p.evaluate(() => window.__stopp);
+  await p.click('.karte .laut');
+  assert.equal(await p.evaluate(() => window.__stopp), stopp + 1);
+  assert.equal(await p.locator('.karte .laut.an').count(), 0);
+  // Nachricht geöffnet: Vorlesen-Knopf mit Symbol
+  await p.click('.karte [data-a="eingang"]');
+  await sichtbar(p, '#blatt [data-a="vorlesen"] svg');
+  await p.click('#blatt [data-a="zu"]');
+  // Einstellungen: deutsche Stimmen, Premium zuerst, englische fehlen
+  await p.click('#f-mehr'); await p.click('#blatt [data-m="einst"]');
+  await p.waitForFunction(() => document.querySelectorAll('#e-stimme option').length === 4);
+  const opts = await p.$$eval('#e-stimme option', o => o.map(x => x.textContent));
+  assert.deepEqual(opts, ['Automatisch: beste deutsche Stimme', 'Anna (Premium)', 'Anna (Standard)', 'Markus (Standard)']);
+  await p.click('#e-probe');
+  assert.match((await p.evaluate(() => window.__gesagt.at(-1))).text, /^Guten Morgen/);
+  await p.selectOption('#e-stimme', 'markus');
+  await p.fill('#e-tempo', '1.2');
+  await p.evaluate(() => window.speechSynthesis._u.onend()); // Probe zu Ende gesprochen
+  await p.click('#e-ok');
+  await p.click('.karte .laut');
+  g = await p.evaluate(() => window.__gesagt.at(-1));
+  assert.equal(g.stimme, 'markus'); assert.equal(g.tempo, 1.2);
+  const ein = await p.evaluate(async () => (await import('/js/db.js')).einstellungen());
+  assert.equal(ein.stimme, 'markus'); assert.equal(ein.tempo, 1.2);
   assert.deepEqual(p.fehler, []);
   await ctx.close();
 });
