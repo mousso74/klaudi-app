@@ -19,7 +19,10 @@ jobs:
       - name: Zählen
         working-directory: server
         run: |
-          q() { echo "== $1"; npx wrangler d1 execute klaudi --remote --json --command "$1" | jq -c '.[0].results'; }
+          id=$(npx wrangler d1 list --json | jq -r '.[] | select(.name=="klaudi") | .uuid')
+          echo "Datenbank: $id"; npx wrangler d1 list --json | jq -c '.[] | {name, created_at, num_tables, file_size}'
+          sed -i "s/^database_id = .*/database_id = \"$id\"/" wrangler.toml
+          q() { echo "== $1"; npx wrangler d1 execute klaudi --remote --json --command "$1" | jq -c 'if type=="array" then .[0].results else . end' || true; }
           q "SELECT s, geloescht, COUNT(*) n, MAX(t) letzte_aenderung, MAX(st) st FROM daten GROUP BY s, geloescht ORDER BY s, geloescht"
           q "SELECT s, von, COUNT(*) n FROM daten WHERE geloescht = 1 GROUP BY s, von ORDER BY n DESC LIMIT 30"
           q "SELECT s, geloescht, COUNT(*) n FROM daten WHERE t > (strftime('%s','now') - 3*3600) * 1000 GROUP BY s, geloescht"
