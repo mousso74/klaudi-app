@@ -282,7 +282,7 @@ export default {
       const k = (await env.DB.prepare(`SELECT v FROM meta WHERE k = 'unipile'`).first()).v;
       const ziel = `${url.origin}/unipile/${k}`;
       const lr = await unipile(env, '/webhooks/endpoints').catch(() => null);
-      if (lr && lr.status === 401) return json({ fehler: 'Unipile lehnt den API-Key ab (401). Bitte UNIPILE_KEY prüfen.' }, 502);
+      if (lr && (lr.status === 401 || lr.status === 403)) return json({ fehler: unipileKeyFehler(lr.status) }, 502);
       const liste = lr?.ok ? await lr.json().catch(() => ({})) : {};
       const alle = Array.isArray(liste) ? liste : (liste.items || liste.data || []);
       const da = alle.find(w => w.url === ziel);
@@ -290,6 +290,7 @@ export default {
       if (da && (geheimDa || !da.secret)) { if (da.secret) await merkeSecret(env, da.secret); return json({ ok: true, neu: false }); }
       const r = await unipile(env, '/webhooks/endpoints/', { method: 'POST', body: JSON.stringify({ url: ziel, trigger_events: ['message.new'], account_ids: [env.UNIPILE_ACCOUNT_ID], description: 'klaudi' }) });
       const w = await r.json().catch(() => ({}));
+      if (r.status === 401 || r.status === 403) return json({ fehler: unipileKeyFehler(r.status) }, 502);
       if (!r.ok) return json({ fehler: 'Unipile lehnt den Webhook ab: ' + JSON.stringify(w).slice(0, 300) }, 502);
       if (w.secret) await merkeSecret(env, w.secret);
       return json({ ok: true, neu: true });
@@ -472,6 +473,8 @@ function unipile(env, pfad, opt = {}) {
   const kopf = { 'X-API-KEY': env.UNIPILE_KEY, accept: 'application/json', ...(typeof opt.body === 'string' ? { 'Content-Type': 'application/json' } : {}) };
   return fetch(basis + pfad, { ...opt, headers: { ...kopf, ...(opt.headers || {}) } });
 }
+// Webhooks lassen sich in Unipile v2 nur mit einem Service Key verwalten, Account API Keys werden dort abgelehnt
+const unipileKeyFehler = st => `Unipile lehnt den API-Key ab (${st}). Service Key nötig: Für Webhooks braucht klaudi einen Service Key (Dashboard → API Keys → Service Keys), ein Account API Key reicht nicht. Bitte UNIPILE_KEY ersetzen.`;
 const merkeSecret = (env, v) => env.DB.prepare(`INSERT OR REPLACE INTO meta (k, v) VALUES ('unipile_secret', ?)`).bind(String(v)).run();
 // Signatur v2: Kopf „unipile-signature: t=<unix>,v0=<hex>“, HMAC-SHA256 über „t.<roher Body>“, höchstens 5 Minuten alt
 export async function unipileSignatur(roh, t, geheim) {

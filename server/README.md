@@ -49,8 +49,8 @@ Unipile verbindet ein bestehendes WhatsApp-Konto per QR-Code wie WhatsApp Web (v
 klaudi nutzt die Unipile-API v2 (`https://api.unipile.com/v2`, Dashboard dashboardv2.unipile.com).
 
 1. Konto auf dashboardv2.unipile.com anlegen, WhatsApp verbinden (QR-Code mit dem Handy scannen), Status „Operational“.
-2. Im Dashboard einen API-Key anlegen (gleiche Application wie das WhatsApp-Konto) und die Account-ID ablesen (`acc_…`).
-3. Als GitHub-Secrets eintragen: `UNIPILE_KEY` (API-Key) und `UNIPILE_ACCOUNT_ID` (`acc_…`). `UNIPILE_DSN` nicht nötig. Workflow „Server einrichten und aktualisieren“ starten.
+2. Im Dashboard einen **Service Key** anlegen: Application öffnen → API Keys → Reiter „Service Keys“ → „Create Service Key“ (Name, Ablaufdatum wählen; das Token wird nur einmal angezeigt, sofort kopieren; nur Organization Admins/Owner dürfen das). Ein Account API Key (Global oder Scoped) reicht **nicht**: Unipile v2 lässt Webhooks nur mit Service Keys verwalten. Mit einem Account Key meldet die App „Service Key nötig“. Dazu die Account-ID ablesen (`acc_…`).
+3. Als GitHub-Secrets eintragen: `UNIPILE_KEY` (Service Key) und `UNIPILE_ACCOUNT_ID` (`acc_…`). `UNIPILE_DSN` nicht nötig. Workflow „Server einrichten und aktualisieren“ starten.
 4. In der App: ••• → Einstellungen → „WhatsApp über Unipile empfangen“. Der Server legt den Webhook-Endpunkt (Ereignis `message.new`) selbst bei Unipile an und prüft jede Zustellung über die Signatur `unipile-signature`. Keinen zweiten Webhook im Dashboard anlegen.
 
 Sind Unipile-Secrets gesetzt, gehen Antworten über Unipile raus (im bestehenden Chat), sonst über die Cloud API.

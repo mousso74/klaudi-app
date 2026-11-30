@@ -82,6 +82,21 @@ test('Unipile v2: Webhook-Endpunkt wird angelegt, signierte Nachrichten mit Foto
   assert.ok(A.unipile.every(x => x.headers['x-api-key'] === 'unipile-key'));
 });
 
+test('Unipile v2: Account API Key statt Service Key → klare Meldung „Service Key nötig“', async () => {
+  const t = await login();
+  const vorher = A.upHooks.length;
+  A.upAccountKey = true;
+  try {
+    const r = await json('/api/unipile', { token: t, body: {} });
+    assert.equal(r.status, 502);
+    assert.match(r.d.fehler, /Service Key nötig/); assert.match(r.d.fehler, /403/);
+    assert.equal(A.upHooks.length, vorher, 'kein Endpunkt angelegt');
+  } finally { A.upAccountKey = false; }
+  // mit gültigem Service Key klappt es wieder
+  const r = await json('/api/unipile', { token: t, body: {} });
+  assert.equal(r.status, 200, JSON.stringify(r.d));
+});
+
 test('Unipile v2: Antwort im bestehenden Chat, neue Nummer startet neuen Chat', async () => {
   const t = await login();
   const vorher = A.unipile.length;

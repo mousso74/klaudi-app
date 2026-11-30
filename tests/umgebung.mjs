@@ -32,6 +32,8 @@ export async function attrappe() {
       a.unipile.push({ url: req.url, method: req.method, headers: req.headers, body });
       if (req.headers['x-api-key'] !== 'unipile-key') return send(401, { title: 'Unauthorized' });
       const u = req.url.replace(/\/$/, '');
+      // a.upAccountKey: Key ist ein Account API Key → Webhooks verboten (wie Unipile v2)
+      if (a.upAccountKey && u === '/v2/webhooks/endpoints') return send(403, { status: 403, type: 'errors/insufficient_permissions', title: 'Forbidden' });
       if (u === '/v2/webhooks/endpoints' && req.method === 'GET') return send(200, { object: 'WebhookEndpointList', items: a.upHooks.map(({ secret, ...h }) => h) });
       if (u === '/v2/webhooks/endpoints' && req.method === 'POST') { const h = { object: 'WebhookEndpoint', id: 'we_' + (a.upHooks.length + 1), secret: 'whsec-test-geheim', enabled: true, ...JSON.parse(body) }; a.upHooks.push(h); return send(200, h); }
       if (/\/attachments\/att_audio$/.test(u)) return send(200, crypto.randomBytes(40 * 1024), 'audio/ogg');

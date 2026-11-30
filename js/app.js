@@ -6,7 +6,7 @@ import { demoDaten } from './demo.js';
 import { vormerken, allesVormerken, anmelden, abgleichen, nehmen, lokalBehalten } from './sync.js';
 import { SERVER } from './config.js';
 
-const APP_VERSION = '1.6.0';
+const APP_VERSION = '1.6.1';
 const $ = s => document.querySelector(s);
 // Vorlesen mit der in den Einstellungen gewählten Stimme und dem Tempo dieses Geräts
 const vorlesen = (text, opt = {}) => vorlesenRoh(text, { stimme: S.einst.stimme || '', tempo: S.einst.tempo || 1, ...opt });
@@ -1195,7 +1195,7 @@ document.addEventListener('click', async ev => {
       await einstSpeichern({ ...S.einst, gesperrt: g }); blattZu(); einstellungenBlatt(); toast('Wird wieder gespeichert.'); break;
     }
     case 'gmail': gmailVerbinden(); break;
-    case 'unipile': try { const d = await worker('/api/unipile', { method: 'POST', body: '{}' }); toast(d.neu ? 'Unipile ist verbunden. Neue WhatsApp-Nachrichten kommen jetzt von selbst.' : 'Unipile war schon verbunden.', 4000); } catch (err) { toast(err.message, 6000); } break;
+    case 'unipile': try { const d = await worker('/api/unipile', { method: 'POST', body: '{}' }); toast(d.neu ? 'Unipile ist verbunden. Neue WhatsApp-Nachrichten kommen jetzt von selbst.' : 'Unipile war schon verbunden.', 4000); } catch (err) { toast(err.message, 12000); } break;
     case 'abend-ja': await einstSpeichern({ ...S.einst, abendfrageTag: isoTag(new Date()) }); render(); sprechModus(); break;
     case 'abend-nein': await einstSpeichern({ ...S.einst, abendfrageTag: isoTag(new Date()) }); render(); break;
     case 'kal-abo': kalenderAbo(); break;
