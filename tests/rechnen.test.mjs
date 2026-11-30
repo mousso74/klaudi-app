@@ -83,3 +83,29 @@ test('Zonen und Suche über alle Merkmale', () => {
   assert.ok(treffer('12', ['Musterweg 12a'.replace('a', ' a')]));
   assert.match(kalenderHilfe(new Date(2026, 11, 24), 3), /2026-12-25 Fr KW52 Feiertag: 1\. Weihnachtstag/);
 });
+
+test('Absender-Vorschläge: Nummer sicher, WhatsApp-Name findet Mail-Kontakt, Suche über Firma', async () => {
+  const { kontaktVorschlaege } = await import('../js/rechnen.js');
+  const kontakte = [
+    { id: 'k1', name: 'Erika Elektro', firma: 'Elektro Erika GmbH', email: 'erika@example.com', tel: '' },
+    { id: 'k2', name: 'Bernd Berger', firma: 'Berger Bau', tel: '0170 1234567' },
+    { id: 'k3', name: 'Dr. Anna Schmidt', firma: 'Statik Schmidt', tel: '' },
+    { id: 'k4', name: 'Max Muster', firma: '', tel: '' },
+  ];
+  // gleiche Nummer gewinnt, unabhängig vom Namen
+  let v = kontaktVorschlaege({ tel: '+491701234567', von: 'Bernie', waName: 'Bernie' }, kontakte);
+  assert.equal(v[0].kontakt.id, 'k2'); assert.equal(v[0].grund, 'gleiche Nummer');
+  // WhatsApp-Profilname passt zum Kontakt aus den Mails (ohne Titel)
+  v = kontaktVorschlaege({ tel: '+491515555555', von: 'Anna Schmidt', waName: 'Anna Schmidt' }, kontakte);
+  assert.equal(v[0].kontakt.id, 'k3'); assert.equal(v[0].grund, 'ähnlicher Name');
+  // nur Vorname im Profil: schwacher Vorschlag
+  v = kontaktVorschlaege({ tel: '+491515555555', von: 'Erika', waName: 'Erika' }, kontakte);
+  assert.equal(v[0].kontakt.id, 'k1');
+  // nur Nummer, kein Name: keine Vorschläge ohne Suche
+  assert.deepEqual(kontaktVorschlaege({ tel: '+491515555555', von: '+49 151 5555555' }, kontakte), []);
+  // Suche über Firma
+  v = kontaktVorschlaege({ tel: '+491515555555', von: '+49 151 5555555' }, kontakte, 'statik');
+  assert.deepEqual(v.map(x => x.kontakt.id), ['k3']);
+  // höchstens max Treffer
+  assert.equal(kontaktVorschlaege({}, kontakte, 'e', 2).length, 2);
+});

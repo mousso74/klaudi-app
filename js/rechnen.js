@@ -167,3 +167,27 @@ export function treffer(q, felder) {
   const wort = x => (' ' + text + ' ').includes(' ' + x + ' ');
   return w.every(x => /^\d{1,3}$/.test(x) ? wort(x) : (text.includes(x) || ziffern.includes(x) || (/^\+?\d{4,}$/.test(x) && ziffern.includes(x.replace(/^\+?(49|0)/, '')))));
 }
+
+// Absender-Vorschläge für die Zuordnung: Nummer/Adresse sicher, dann Namensähnlichkeit (WhatsApp-Name ↔ Kontakt aus Mails), dann Suche
+export function kontaktVorschlaege(e, kontakte, q = '', max = 6) {
+  const ohneTitel = s => norm(s).split(' ').filter(w => w.length > 1 && !['herr', 'frau', 'dr', 'dipl', 'ing', 'gmbh', 'co', 'kg'].includes(w));
+  const namen = [e.waName, e.von].filter(x => x && !/^\+?\d[\d\s]+$/.test(x)).map(ohneTitel);
+  const liste = kontakte.map(k => {
+    let p = 0, grund = '';
+    if (e.tel && gleicheNummer(k.tel, e.tel)) { p = 100; grund = 'gleiche Nummer'; }
+    else if (e.email && k.email && k.email.toLowerCase() === String(e.email).toLowerCase()) { p = 100; grund = 'gleiche Adresse'; }
+    else {
+      const kw = ohneTitel(k.name);
+      for (const w of namen) {
+        const gemeinsam = w.filter(x => kw.includes(x)).length;
+        if (!gemeinsam) continue;
+        const s = gemeinsam === w.length && gemeinsam === kw.length ? 80 : gemeinsam >= 2 ? 70 : (w.length === 1 || kw.length === 1) ? 40 : 30;
+        if (s > p) { p = s; grund = 'ähnlicher Name'; }
+      }
+    }
+    return { k, p, grund };
+  });
+  const such = q.trim();
+  const passt = such ? liste.filter(x => treffer(such, [x.k.name, x.k.firma, x.k.tel, x.k.email, x.k.gewerk, x.k.rolle])) : liste.filter(x => x.p > 0);
+  return passt.sort((a, b) => b.p - a.p || a.k.name.localeCompare(b.k.name, 'de')).slice(0, max).map(({ k, p, grund }) => ({ kontakt: k, punkte: p, grund }));
+}

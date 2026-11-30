@@ -82,6 +82,32 @@ test('Unipile v2: Webhook-Endpunkt wird angelegt, signierte Nachrichten mit Foto
   assert.ok(A.unipile.every(x => x.headers['x-api-key'] === 'unipile-key'));
 });
 
+test('Unipile v2: Absender-Name aus Adressbuch, Profil oder Chat, nur Nummer als Rückfall, gemerkt', async () => {
+  const t = await login();
+  if (!A.upHooks.length) await json('/api/unipile', { token: t, body: {} });
+  const pfad = new URL(A.upHooks[0].url).pathname;
+  const senden = async m => { const roh = JSON.stringify({ id: 'evt', account_id: 'acc_01test', type: 'message.new', payload: { object: 'Message', text: 'Hallo', timestamp: new Date().toISOString(), is_sender: false, attachments: [], ...m } });
+    assert.equal((await fetch(W.url + pfad, { method: 'POST', headers: { 'Content-Type': 'application/json', 'unipile-signature': signiert(roh) }, body: roh })).status, 200); };
+  A.upUsers['491709990000@s.whatsapp.net'] = { object: 'UserProfile', id: '491709990000@s.whatsapp.net', display_name: '+49 170 9990000', specifics: { contact_name: 'Hans Hauser' } };
+  A.upUsers['491708880000@s.whatsapp.net'] = { object: 'UserProfile', id: '491708880000@s.whatsapp.net', display_name: '491708880000' };
+  A.upChats['491708880000@s.whatsapp.net'] = { object: 'Chat', id: '491708880000@s.whatsapp.net', type: '1to1', is_1to1: true, name: 'Grete Glas' };
+  A.upUsers['491707770000@s.whatsapp.net'] = { object: 'UserProfile', id: '491707770000@s.whatsapp.net', display_name: '' };
+  await senden({ id: 'n1', sender_id: '491709990000@s.whatsapp.net', chat_id: '491709990000@s.whatsapp.net' });
+  await senden({ id: 'n2', sender_id: '491708880000@s.whatsapp.net', chat_id: '491708880000@s.whatsapp.net' });
+  await senden({ id: 'n3', sender_id: '491707770000@s.whatsapp.net', chat_id: '491707770000@s.whatsapp.net' });
+  await senden({ id: 'n4', sender_id: '491706660000@s.whatsapp.net', chat_id: '491706660000@s.whatsapp.net', sender: { id: '491706660000@s.whatsapp.net', display_name: 'Paula Putz' } });
+  const n1 = await eingang(t, 'up_n1'), n2 = await eingang(t, 'up_n2'), n3 = await eingang(t, 'up_n3'), n4 = await eingang(t, 'up_n4');
+  assert.equal(n1.von, 'Hans Hauser'); assert.equal(n1.waName, 'Hans Hauser'); assert.equal(n1.tel, '+491709990000');
+  assert.equal(n2.von, 'Grete Glas', 'Chat-Titel, wenn das Profil nur die Nummer hat');
+  assert.equal(n3.von, '+491707770000'); assert.equal(n3.waName, '');
+  assert.equal(n4.von, 'Paula Putz');
+  // zweite Nachricht desselben Absenders: Name gemerkt, kein neues Nachschlagen
+  const vorher = A.unipile.filter(x => x.url.includes('/users/491709990000')).length;
+  await senden({ id: 'n5', sender_id: '491709990000@s.whatsapp.net', chat_id: '491709990000@s.whatsapp.net' });
+  assert.equal((await eingang(t, 'up_n5')).von, 'Hans Hauser');
+  assert.equal(A.unipile.filter(x => x.url.includes('/users/491709990000')).length, vorher);
+});
+
 test('Unipile v2: Account API Key statt Service Key → klare Meldung „Service Key nötig“', async () => {
   const t = await login();
   const vorher = A.upHooks.length;

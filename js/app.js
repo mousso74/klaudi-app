@@ -1,12 +1,12 @@
 import { db, einstellungen, einstellungenSpeichern, neueId, exportieren, importieren } from './db.js';
 import { ordnen, ueberarbeiten, sprechen, schluesselTesten, fehlerText, STANDARD_MODELL, STANDARD_STIL } from './ki.js';
-import { regelZuordnung, zone, treffer, e164, kollisionen } from './rechnen.js';
+import { regelZuordnung, zone, treffer, e164, kollisionen, kontaktVorschlaege, gleicheNummer } from './rechnen.js';
 import { esc, KANAELE, ROLLEN, kuerzel, zeitKurz, isoTag, langDatum, wt, terminStart, sendeLink, bildVerkleinern, ics, dateiTeilenOderLaden, spracheStarten, vorlesen as vorlesenRoh, vorlesenStopp, liestVor, deutscheStimmen, stimmenLaden } from './hilfen.js';
 import { demoDaten } from './demo.js';
 import { vormerken, allesVormerken, anmelden, abgleichen, nehmen, lokalBehalten } from './sync.js';
 import { SERVER } from './config.js';
 
-const APP_VERSION = '1.7.0';
+const APP_VERSION = '1.8.0';
 const $ = s => document.querySelector(s);
 // Vorlesen mit der in den Einstellungen gewählten Stimme und dem Tempo dieses Geräts
 const vorlesen = (text, opt = {}) => vorlesenRoh(text, { stimme: S.einst.stimme || '', tempo: S.einst.tempo || 1, ...opt });
@@ -363,7 +363,8 @@ function zeigeEingang(id) {
   const v = e.vorlage;
   const name = kontakt(e.kontaktId)?.name || e.von || (e.kanal === 'memo' ? 'Deine Sprachnotiz' : 'Unbekannt');
   let h = kopfBlatt(v?.titel || KANAELE[e.kanal]?.name || 'Eingang');
-  h += `<div class="zeile">${avatar(name, e.kanal)}<span class="txt"><b>${esc(e.richtung === 'aus' ? 'Du an ' + name : name)}</b><small>${esc(KANAELE[e.kanal]?.name)} · ${new Date(e.zeit).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' })}</small></span></div>`;
+  const nr = !kontakt(e.kontaktId) && e.tel && e164(e.tel) !== e164(name) ? ' · ' + e.tel : '';
+  h += `<div class="zeile">${avatar(name, e.kanal)}<span class="txt"><b>${esc(e.richtung === 'aus' ? 'Du an ' + name : name)}</b><small>${esc(KANAELE[e.kanal]?.name + nr)} · ${new Date(e.zeit).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' })}</small></span></div>`;
   if (e.status === 'erledigt' && e.richtung !== 'aus') h += `<p class="erledigt">${ic('i-haken')}Schon erledigt${e.erledigt ? ' ' + zeitKurz(e.erledigt) : ''}</p>`;
   if (e.text) h += `<div class="entwurf">${esc(e.text)}</div><div class="knoepfe"><button class="knopf klein" data-a="vorlesen" data-id="${e.id}">${ic('i-laut')}Vorlesen</button></div>`;
   if (e.fotos?.length) h += `<div class="fotos" style="margin-top:8px">${e.fotos.map(f => `<img src="${f}" alt="">`).join('')}</div>`;
@@ -385,8 +386,9 @@ function zeigeEingang(id) {
   }
 
   h += `<h3>Zuordnung</h3>
-    <label class="feld"><span>Projekt</span><select id="z-projekt">${optionenProjekte(e.projektId || v?.projekt_id)}${v?.neues_projekt?.name && !e.projektId && !v.projekt_id ? `<option value="__neu" selected>Neu: ${esc(v.neues_projekt.name)}</option>` : ''}</select></label>
-    <label class="feld"><span>Absender</span><select id="z-kontakt">${optionenKontakte(e.kontaktId || v?.kontakt_id)}${v?.neuer_kontakt?.name && !e.kontaktId && !v.kontakt_id ? `<option value="__neu" selected>Neu: ${esc(v.neuer_kontakt.name)}</option>` : ''}</select></label>`;
+    <div class="feld"><span>Absender</span><input type="hidden" id="z-kontakt" value="${esc(absenderStart(e, v))}"><div id="z-k-box"></div></div>
+    <label class="feld"><span>Projekt</span><select id="z-projekt">${optionenProjekte(e.projektId || v?.projekt_id)}${v?.neues_projekt?.name && !e.projektId && !v.projekt_id ? `<option value="__neu" selected>Neu: ${esc(v.neues_projekt.name)}</option>` : ''}<option value="__frei">+ Neues Projekt anlegen …</option></select></label>
+    <label class="feld" id="z-np" hidden><span>Name des neuen Projekts</span><input id="z-np-name" placeholder="z.B. Musterweg 3, Umbau"></label>`;
 
   if (v) {
     if ((v.entwuerfe || []).length) {
@@ -423,6 +425,43 @@ function zeigeEingang(id) {
     <div class="knoepfe"><button class="knopf klein" data-a="eingang-loeschen" data-id="${e.id}" style="color:var(--o-tief)">Löschen</button></div>`;
   blatt(h);
   $('#blatt').dataset.eingang = e.id;
+  absenderZeichnen(e);
+  $('#z-projekt').onchange = () => { $('#z-np').hidden = $('#z-projekt').value !== '__frei'; if (!$('#z-np').hidden) $('#z-np-name').focus(); };
+}
+
+// ---------- Absender wählen: Vorschläge (Nummer, WhatsApp-Name ↔ Mail-Kontakt), Suche, neu anlegen ----------
+function absenderStart(e, v) {
+  if (kontakt(e.kontaktId)) return e.kontaktId;
+  if (v?.kontakt_id && kontakt(v.kontakt_id)) return v.kontakt_id;
+  return v?.neuer_kontakt?.name ? '__neu' : '';
+}
+const nameAusWa = e => [e.waName, e.von].find(x => x && !/^[+\d\s()-]+$/.test(x)) || '';
+function absenderZeichnen(e, q = '') {
+  const box = $('#z-k-box'); if (!box) return;
+  const wert = $('#z-kontakt').value, k = kontakt(wert), v = e.vorlage;
+  if (k) {
+    const ergaenzt = (e.tel && !k.tel) ? `Nummer ${e.tel} wird beim Kontakt ergänzt, nächste Nachrichten erkennt klaudi dann selbst.` : (e.email && !k.email) ? `Adresse ${e.email} wird beim Kontakt ergänzt.` : '';
+    box.innerHTML = `<div class="zk-wahl">${avatar(k.name, e.kanal)}<span class="txt"><b>${esc(k.name)}</b><small>${esc([k.firma, k.tel || k.email].filter(Boolean).join(' · '))}</small></span><button class="knopf klein" data-a="zk-aendern">Ändern</button></div>${ergaenzt ? `<p class="zk-info">${esc(ergaenzt)}</p>` : ''}`;
+    return;
+  }
+  if (wert === '__neu') {
+    const nk = v?.neuer_kontakt || {};
+    box.innerHTML = `<div class="zk-neu">
+      <label class="feld"><span>Name</span><input id="z-nk-name" value="${esc(nk.name || nameAusWa(e))}"></label>
+      <label class="feld"><span>Firma</span><input id="z-nk-firma" value="${esc(nk.firma || '')}"></label>
+      <label class="feld"><span>Rolle</span><select id="z-nk-rolle">${ROLLEN.map(r => `<option ${r === (nk.rolle || 'Sonstige') ? 'selected' : ''}>${r}</option>`).join('')}</select></label>
+      <label class="feld"><span>Telefon</span><input id="z-nk-tel" type="tel" value="${esc(nk.tel || e.tel || '')}"></label>
+      <label class="feld"><span>E-Mail</span><input id="z-nk-email" type="email" value="${esc(nk.email || e.email || '')}"></label>
+      <button class="knopf klein" data-a="zk-aendern">Doch bestehenden Kontakt wählen</button></div>`;
+    return;
+  }
+  const vor = kontaktVorschlaege(e, S.kontakte, q);
+  box.innerHTML = `<input id="z-k-suche" type="search" placeholder="Kontakt suchen: Name, Firma, Nummer" value="${esc(q)}" autocomplete="off">
+    <div class="zk-liste">${vor.map(x => `<button class="zeile zk-treffer" data-a="zk-wahl" data-id="${x.kontakt.id}">${avatar(x.kontakt.name, '')}<span class="txt"><b>${esc(x.kontakt.name)}</b><small>${esc([x.grund ? 'Vorschlag: ' + x.grund : '', x.kontakt.firma, x.kontakt.tel || x.kontakt.email].filter(Boolean).join(' · '))}</small></span></button>`).join('')
+      || `<p class="zk-info">${q ? 'Kein Kontakt gefunden.' : 'Kein passender Kontakt. Suchen oder neu anlegen.'}</p>`}</div>
+    <button class="knopf klein${vor.length ? '' : ' ja'}" data-a="zk-neu">+ Neuer Kontakt${nameAusWa(e) ? ': ' + esc(nameAusWa(e)) : ''}</button>`;
+  const f = $('#z-k-suche');
+  f.oninput = () => { const pos = f.selectionStart; absenderZeichnen(e, f.value); const g = $('#z-k-suche'); g.focus(); try { g.setSelectionRange(pos, pos); } catch {} };
 }
 
 // Zuordnung (inkl. neu vorgeschlagenem Projekt/Kontakt) aus dem Blatt oder der Vorlage übernehmen
@@ -431,12 +470,28 @@ async function zuordnungAnwenden(e, { ausBlatt = true, bestaetigt = true } = {})
   ausBlatt = ausBlatt && !$('#blatt').hidden && $('#blatt').dataset.eingang === e.id;
   let pid = ausBlatt && $('#z-projekt') ? $('#z-projekt').value : (e.projektId || v.projekt_id || (v.neues_projekt?.name ? '__neu' : ''));
   let kid = ausBlatt && $('#z-kontakt') ? $('#z-kontakt').value : (e.kontaktId || v.kontakt_id || (v.neuer_kontakt?.name ? '__neu' : ''));
-  if (pid && !projekt(pid) && pid !== '__neu') pid = '';
+  const freiName = ausBlatt && $('#z-np-name') ? $('#z-np-name').value.trim() : '';
+  if (pid === '__frei' && !freiName) pid = '';
+  if (pid && !projekt(pid) && pid !== '__neu' && pid !== '__frei') pid = '';
   if (kid && !kontakt(kid) && kid !== '__neu') kid = '';
   if (kid === '__neu') {
-    const n = v.neuer_kontakt;
-    const k = await speichern('kontakte', { id: neueId('k'), name: n.name, firma: n.firma, rolle: n.rolle, tel: n.tel || e.tel || '', email: n.email || e.email || '', erstellt: new Date().toISOString() });
-    kid = k.id;
+    const feld = id => ausBlatt && $(id) ? $(id).value.trim() : null;
+    const n = v.neuer_kontakt || {};
+    const name = feld('#z-nk-name') ?? n.name ?? '';
+    const k = name || nameAusWa(e) || e.tel ? await speichern('kontakte', { id: neueId('k'), name: name || nameAusWa(e) || e.tel, firma: feld('#z-nk-firma') ?? n.firma ?? '', rolle: feld('#z-nk-rolle') ?? n.rolle ?? '',
+      tel: feld('#z-nk-tel') ?? (n.tel || e.tel || ''), email: feld('#z-nk-email') ?? (n.email || e.email || ''), erstellt: new Date().toISOString() }) : null;
+    kid = k?.id || '';
+  }
+  const kk = kontakt(kid);
+  if (kk && ((e.tel && !kk.tel) || (e.email && !kk.email))) {
+    if (e.tel && !kk.tel) kk.tel = e.tel;
+    if (e.email && !kk.email) kk.email = e.email;
+    await speichern('kontakte', kk);
+  }
+  if (kk && e.tel) for (const x of S.eingang) if (x !== e && !x.kontaktId && x.richtung !== 'aus' && gleicheNummer(x.tel, e.tel)) { x.kontaktId = kk.id; await speichern('eingang', x); }
+  if (pid === '__frei') {
+    const p = await speichern('projekte', { id: neueId('p'), name: freiName, adresse: '', status: 'läuft', beteiligte: [], vermerke: [], erstellt: new Date().toISOString() });
+    pid = p.id;
   }
   if (pid === '__neu') {
     const n = v.neues_projekt;
@@ -1260,6 +1315,9 @@ document.addEventListener('click', async ev => {
     case 'abend-nein': await einstSpeichern({ ...S.einst, abendfrageTag: isoTag(new Date()) }); render(); break;
     case 'kal-abo': kalenderAbo(); break;
     case 'erledigen': { const e = S.eingang.find(x => x.id === id); await allesUebernehmen(e); blattZu(); toast('Im Projekt abgelegt.'); render(); break; }
+    case 'zk-wahl': $('#z-kontakt').value = id; absenderZeichnen(blattE()); break;
+    case 'zk-neu': $('#z-kontakt').value = '__neu'; absenderZeichnen(blattE()); $('#z-nk-name')?.focus(); break;
+    case 'zk-aendern': $('#z-kontakt').value = ''; absenderZeichnen(blattE()); break;
     case 'eingang-loeschen': if (confirm('Diesen Eingang löschen?')) { await entfernen('eingang', id); blattZu(); render(); } break;
     case 'ew-bearbeiten': {
       const e = blattE(), i = +b.dataset.i, el = $('#ew-' + i);

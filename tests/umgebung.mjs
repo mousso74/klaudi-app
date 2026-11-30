@@ -18,7 +18,7 @@ const freierPort = () => new Promise(ok => { const s = http.createServer(); s.li
 // Attrappe für api.anthropic.com und graph.facebook.com
 export async function attrappe() {
   const port = await freierPort();
-  const a = { port, url: `http://127.0.0.1:${port}`, claude: [], graph: [], stt: [], unipile: [], upHooks: [], twilio: [], twNummern: [], sttText: 'Hallo, hier ist Berger, bitte zurückrufen.', claudeAntwort: null };
+  const a = { port, url: `http://127.0.0.1:${port}`, claude: [], graph: [], stt: [], unipile: [], upHooks: [], twilio: [], twNummern: [], upUsers: {}, upChats: {}, sttText: 'Hallo, hier ist Berger, bitte zurückrufen.', claudeAntwort: null };
   a.server = http.createServer(async (req, res) => {
     let body = ''; for await (const c of req) body += c;
     const send = (status, obj, typ = 'application/json') => { res.writeHead(status, { 'content-type': typ, 'request-id': 'req_test' }); res.end(typeof obj === 'string' || Buffer.isBuffer(obj) ? obj : JSON.stringify(obj)); };
@@ -39,6 +39,8 @@ export async function attrappe() {
       if (u === '/v2/webhooks/endpoints' && req.method === 'POST') { const h = { object: 'WebhookEndpoint', id: 'we_' + (a.upHooks.length + 1), secret: 'whsec-test-geheim', enabled: true, ...JSON.parse(body) }; a.upHooks.push(h); return send(200, h); }
       if (/\/attachments\/att_audio$/.test(u)) return send(200, crypto.randomBytes(40 * 1024), 'audio/ogg');
       if (/\/attachments\/att_img$/.test(u)) return send(200, crypto.randomBytes(20 * 1024), 'image/jpeg');
+      if (/^\/v2\/acc_[^/]+\/users\/[^/]+$/.test(u) && a.upUsers[decodeURIComponent(u.split('/').pop())]) return send(200, a.upUsers[decodeURIComponent(u.split('/').pop())]);
+      if (/^\/v2\/acc_[^/]+\/chats\/[^/]+$/.test(u) && req.method === 'GET') { const c = a.upChats[decodeURIComponent(u.split('/').pop())]; return c ? send(200, c) : send(404, { status: 404 }); }
       if (/^\/v2\/acc_[^/]+\/users\/[^/]+$/.test(u)) return send(200, { object: 'User', id: decodeURIComponent(u.split('/').pop()), display_name: 'Lid Nutzer', public_identifier: '+49 151 2345678' });
       if (/^\/v2\/acc_[^/]+\/chats\/[^/]+\/messages\/send$/.test(u)) return send(200, { object: 'MessageSent', message_id: 'um1' });
       if (/^\/v2\/acc_[^/]+\/chats\/send$/.test(u)) return send(200, { object: 'ChatStarted', chat_id: 'chat_neu', message_id: ['um2'] });

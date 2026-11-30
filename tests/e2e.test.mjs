@@ -311,3 +311,78 @@ test('Bestehende Installation mit eigenem Schlüssel wird nach dem Update zur An
   assert.deepEqual(p.fehler, []); assert.deepEqual(b.p.fehler, []);
   await ctx.close(); await b.ctx.close();
 });
+
+test('WhatsApp von unbekannter Nummer: Name sichtbar, Vorschlag aus Mail-Kontakt, Nummer wird ergänzt, neuer Kontakt und neues Projekt', async () => {
+  // Kontakt aus dem Mail-Eingang: Name und Adresse, aber keine Nummer
+  const t = (await (await fetch(W.url + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ passwort: PASSWORT }) })).json()).token;
+  await fetch(W.url + '/api/sync', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t }, body: JSON.stringify({ aenderungen: [
+    { s: 'kontakte', id: 'k_anna', t: Date.now(), obj: { id: 'k_anna', name: 'Dr. Anna Schmidt', firma: 'Statik Schmidt', rolle: 'Planer', email: 'anna@example.com', tel: '' } },
+    { s: 'projekte', id: 'p_b', t: Date.now(), obj: { id: 'p_b', name: 'Testhaus Beta', adresse: 'Musterweg 2', status: 'Planung', beteiligte: [] } }] }) });
+  const a = await geraet(APP.url);
+  await anmelden(a.p);
+  await text(a.p, 'Testhaus Beta');
+  A.claudeAntwort = () => ({ ...VORLAGE, projekt_id: '', kontakt_id: '', neuer_kontakt: { name: '', firma: '', rolle: '', tel: '', email: '' }, entwuerfe: [], antwort_noetig: false, sicherheit: 0.3, titel: 'Statik Frage', zusammenfassung: 'Frage zur Statik.' });
+  const wa = async (id, von, name, txt) => { const body = waNachricht({ id, von, name, text: txt }); assert.equal((await fetch(W.url + '/webhook', { method: 'POST', body, headers: { 'x-hub-signature-256': signatur(body) } })).status, 200); };
+  const liste = () => a.p.evaluate(async () => (await import('/js/db.js')).db.alle('eingang'));
+  const warte = async (fn, ms = 8000) => { const t0 = Date.now(); while (!(await fn())) { if (Date.now() - t0 > ms) throw new Error('Zeit abgelaufen'); await a.p.waitForTimeout(200); } };
+  await wa('wamid.anna1', '491515555555', 'Anna Schmidt', 'Kurze Frage zur Statik der Decke.');
+  await abgleichen(a.p);
+  await warte(async () => (await liste()).find(e => e.id === 'wa_wamid.anna1')?.status === 'nichtzugeordnet');
+
+  // Eingang öffnen: Name statt nur Nummer, Nummer daneben, Vorschlag aus dem Mail-Kontakt
+  await a.p.click('[data-a="nz-liste"]');
+  await a.p.click('[data-a="eingang"][data-id="wa_wamid.anna1"]');
+  await sichtbar(a.p, '#z-k-box .zk-treffer');
+  const kopf = await a.p.textContent('#blatt .zeile');
+  assert.match(kopf, /Anna Schmidt/); assert.match(kopf, /\+491515555555/);
+  const vor = a.p.locator('#z-k-box .zk-treffer').first();
+  assert.equal(await vor.getAttribute('data-id'), 'k_anna'); assert.match(await vor.textContent(), /Vorschlag: ähnlicher Name/);
+  // Suche über die Firma findet denselben Kontakt
+  await a.p.fill('#z-k-suche', 'statik');
+  await sichtbar(a.p, '#z-k-box .zk-treffer[data-id="k_anna"]');
+  assert.equal(await a.p.locator('#z-k-box .zk-treffer').count(), 1);
+  await a.p.click('#z-k-box .zk-treffer[data-id="k_anna"]');
+  await sichtbar(a.p, '#z-k-box .zk-wahl');
+  assert.match(await a.p.textContent('#z-k-box'), /Nummer \+491515555555 wird beim Kontakt ergänzt/);
+  // neues Projekt direkt anlegen
+  await a.p.selectOption('#z-projekt', '__frei');
+  await sichtbar(a.p, '#z-np-name');
+  await a.p.fill('#z-np-name', 'Deckenstatik Musterweg');
+  await a.p.click('#blatt [data-a="erledigen"]');
+  await warte(async () => (await a.p.evaluate(async () => (await import('/js/db.js')).db.alle('kontakte'))).find(k => k.id === 'k_anna')?.tel === '+491515555555');
+  await warte(async () => (await liste()).find(e => e.id === 'wa_wamid.anna1')?.status === 'erledigt');
+  const projekte = await a.p.evaluate(async () => (await import('/js/db.js')).db.alle('projekte'));
+  const neuP = projekte.find(p => p.name === 'Deckenstatik Musterweg');
+  assert.ok(neuP, 'neues Projekt angelegt'); assert.ok(neuP.beteiligte.some(b => b.kontaktId === 'k_anna'), 'Anna ist Beteiligte');
+  const e1 = (await liste()).find(e => e.id === 'wa_wamid.anna1');
+  assert.equal(e1.kontaktId, 'k_anna'); assert.equal(e1.projektId, neuP.id);
+
+  // nächste WhatsApp derselben Nummer: klaudi erkennt Anna selbst
+  await wa('wamid.anna2', '491515555555', 'Anna Schmidt', 'Und noch eine Frage.');
+  await abgleichen(a.p);
+  await warte(async () => { const e = (await liste()).find(x => x.id === 'wa_wamid.anna2'); return e && e.status !== 'neu'; });
+  assert.equal((await liste()).find(x => x.id === 'wa_wamid.anna2').kontaktId, 'k_anna');
+
+  // ganz neuer Absender: Name aus WhatsApp vorbelegt, Kontakt mit Nummer anlegen
+  await wa('wamid.neu1', '491516666666', 'Theo Trocken', 'Estrich ist fertig.');
+  await abgleichen(a.p);
+  await warte(async () => (await liste()).find(e => e.id === 'wa_wamid.neu1')?.status === 'nichtzugeordnet');
+  await a.p.click('#k-home');
+  await a.p.click('[data-a="nz-liste"]');
+  await a.p.click('[data-a="eingang"][data-id="wa_wamid.neu1"]');
+  await sichtbar(a.p, '#z-k-box [data-a="zk-neu"]');
+  assert.match(await a.p.textContent('#z-k-box [data-a="zk-neu"]'), /Neuer Kontakt: Theo Trocken/);
+  await a.p.click('#z-k-box [data-a="zk-neu"]');
+  assert.equal(await a.p.inputValue('#z-nk-name'), 'Theo Trocken'); assert.equal(await a.p.inputValue('#z-nk-tel'), '+491516666666');
+  await a.p.fill('#z-nk-firma', 'Trocken Estrich'); await a.p.selectOption('#z-nk-rolle', 'Gewerk');
+  await a.p.selectOption('#z-projekt', 'p_b');
+  await a.p.click('#blatt [data-a="erledigen"]');
+  await warte(async () => (await liste()).find(e => e.id === 'wa_wamid.neu1')?.status === 'erledigt');
+  const theo = (await a.p.evaluate(async () => (await import('/js/db.js')).db.alle('kontakte'))).find(k => k.name === 'Theo Trocken');
+  assert.equal(theo.tel, '+491516666666'); assert.equal(theo.firma, 'Trocken Estrich'); assert.equal(theo.rolle, 'Gewerk');
+  const e3 = (await liste()).find(e => e.id === 'wa_wamid.neu1');
+  assert.equal(e3.kontaktId, theo.id); assert.equal(e3.projektId, 'p_b');
+  A.claudeAntwort = () => VORLAGE;
+  assert.deepEqual(a.p.fehler, []);
+  await a.ctx.close();
+});

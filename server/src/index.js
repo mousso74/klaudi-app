@@ -580,19 +580,36 @@ async function unipileSignaturOk(roh, kopf, geheim) {
   return gleich(await unipileSignatur(roh, teile.t, geheim), teile.v0);
 }
 const telAusId = id => /^\d{6,}@s\.whatsapp\.net$/.test(id || '') ? '+' + id.split('@')[0] : '';
+// Name und Nummer des Absenders: aus der Nachricht, sonst Nutzer (Adressbuch-Name vor Profilname), sonst Chat-Titel (1:1); 7 Tage gemerkt
+const echterName = n => { n = String(n || '').trim(); return n && !/^[+\d\s()-]+$/.test(n) && !/@(s\.whatsapp\.net|lid)$/.test(n) ? n : ''; };
+async function unipileAbsender(env, acc, sid, m = {}) {
+  let tel = telAusId(sid);
+  let name = echterName(m.sender?.specifics?.contact_name) || echterName(m.sender_display_name) || echterName(m.sender?.display_name) || echterName(m.sender?.name);
+  if (!tel) { const n = String(m.sender?.public_identifier || '').replace(/[^\d]/g, ''); if (n.length >= 6) tel = '+' + n; }
+  if (tel && name) return { tel, name };
+  const schluessel = 'upname:' + sid;
+  const gemerkt = sid ? await env.DB.prepare('SELECT v FROM meta WHERE k = ?').bind(schluessel).first() : null;
+  if (gemerkt) { try { const g = JSON.parse(gemerkt.v); if (Date.now() - g.t < 7 * TAG) return { tel: tel || g.tel || '', name: name || g.name || '' }; } catch {} }
+  const a = encodeURIComponent(acc);
+  if (sid) {
+    const u = await unipile(env, `/${a}/users/${encodeURIComponent(sid)}`).then(r => r.ok ? r.json() : {}).catch(() => ({}));
+    if (!tel) { const n = String(u.public_identifier || u.phone_number || '').replace(/[^\d]/g, ''); if (n.length >= 6) tel = '+' + n; }
+    name = name || echterName(u.specifics?.contact_name) || echterName(u.display_name) || echterName([u.first_name, u.last_name].filter(Boolean).join(' ')) || echterName(u.name);
+  }
+  if (!name && m.chat_id) {
+    const c = await unipile(env, `/${a}/chats/${encodeURIComponent(m.chat_id)}`).then(r => r.ok ? r.json() : {}).catch(() => ({}));
+    if (c.is_1to1 || c.type === '1to1' || c.type === 0) name = echterName(c.name) || echterName(c.title);
+  }
+  if (sid && (tel || name)) await merke(env, schluessel, JSON.stringify({ t: Date.now(), tel, name }));
+  return { tel, name };
+}
 async function unipileAblegen(env, acc, m) {
   if (!m?.id || m.is_sender || m.is_event || m.is_hidden) return; // eigene (vom Handy gesendete) Nachrichten nicht als Eingang
   const id = 'up_' + String(m.id).replace(/[^\w-]/g, '').slice(0, 80);
   if (await env.DB.prepare('SELECT 1 FROM daten WHERE s = ? AND id = ?').bind('eingang', id).first()) return;
   const sid = String(m.sender_id || m.sender?.id || '');
-  let tel = telAusId(sid), name = m.sender?.display_name || m.sender?.name || '';
-  if ((!tel || !name) && sid) {
-    // Bei IDs ohne Nummer (…@lid) oder ohne Namen: Nutzer nachschlagen; die Nummer steht dort in public_identifier
-    const u = await unipile(env, `/${encodeURIComponent(acc)}/users/${encodeURIComponent(sid)}`).then(r => r.ok ? r.json() : {}).catch(() => ({}));
-    if (!tel) { const n = String(u.public_identifier || u.phone_number || '').replace(/[^\d]/g, ''); if (n.length >= 6) tel = '+' + n; }
-    name = name || u.display_name || u.name || '';
-  }
-  const e = { id, richtung: 'ein', kanal: 'wa', von: String(name || tel || 'WhatsApp').slice(0, 120), tel, kontaktId: '', projektId: '', text: String(m.text || ''), fotos: [],
+  const { tel, name } = await unipileAbsender(env, acc, sid, m);
+  const e = { id, richtung: 'ein', kanal: 'wa', von: String(name || tel || 'WhatsApp').slice(0, 120), waName: String(name || '').slice(0, 120), tel, kontaktId: '', projektId: '', text: String(m.text || ''), fotos: [],
     zeit: new Date(m.timestamp || Date.now()).toISOString(), status: 'neu', roh: true, unipileChat: m.chat_id || '' };
   for (const a of (m.attachments || []).slice(0, 5)) {
     if (a.is_unavailable || !a.id) continue;
@@ -656,7 +673,7 @@ async function zeileLesen(env, z) {
 async function nachrichtAblegen(env, m, name) {
   const jetzt = Date.now();
   const tel = '+' + String(m.from || '').replace(/\D/g, '');
-  const e = { id: 'wa_' + m.id, richtung: 'ein', kanal: 'wa', von: name || tel, tel, kontaktId: '', projektId: '', text: '', fotos: [], zeit: new Date(Number(m.timestamp) * 1000 || jetzt).toISOString(), status: 'neu', roh: true };
+  const e = { id: 'wa_' + m.id, richtung: 'ein', kanal: 'wa', von: name || tel, waName: name || '', tel, kontaktId: '', projektId: '', text: '', fotos: [], zeit: new Date(Number(m.timestamp) * 1000 || jetzt).toISOString(), status: 'neu', roh: true };
   if (m.type === 'text') e.text = m.text?.body || '';
   else if (m.type === 'image') {
     e.text = m.image?.caption || '';

@@ -189,6 +189,13 @@ textarea.entwurf{width:100%;border:1.5px solid var(--o);outline:0;resize:vertica
 .quellen{margin-top:8px}
 .schalter{display:flex;gap:10px;align-items:flex-start;margin:10px 0;font-size:.95em}
 .schalter input{width:22px;height:22px;flex:0 0 22px;accent-color:var(--o);margin:0}
+.zk-wahl{display:flex;align-items:center;gap:10px;background:var(--fl);border-radius:12px;padding:8px 10px}
+.zk-wahl .txt{flex:1;display:flex;flex-direction:column;min-width:0}
+.zk-info{font-size:.82em;color:var(--l);margin:6px 2px 0}
+.zk-liste{margin:6px 0}
+.zk-treffer{border-bottom:1px solid var(--rand);padding:6px 0}
+.zk-neu{background:var(--fl);border-radius:12px;padding:8px 10px}
+#z-k-suche{width:100%}
 .verb{padding:10px 0;border-bottom:1px solid var(--rand)}
 .verb-kopf{display:flex;align-items:center;gap:8px}
 .verb-kopf svg{width:20px;height:20px;flex:none}
