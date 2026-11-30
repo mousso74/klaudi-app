@@ -33,7 +33,9 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS sitzungen (h TEXT PRIMARY KEY, geraet TEXT, seit INTEGER, bis INTEGER)`,
   `CREATE TABLE IF NOT EXISTS sperre (ip TEXT PRIMARY KEY, n INTEGER, bis INTEGER)`,
   `CREATE TABLE IF NOT EXISTS nahme (id TEXT PRIMARY KEY, von TEXT, t INTEGER)`,
-  `CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)`
+  `CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)`,
+  // Verbrauch je Monat, Dienst und Posten (Tokens, Sekunden, Anzahl); bewertet wird in der App (js/kosten.js)
+  `CREATE TABLE IF NOT EXISTS verbrauch (monat TEXT NOT NULL, dienst TEXT NOT NULL, art TEXT NOT NULL, menge REAL NOT NULL DEFAULT 0, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (monat, dienst, art))`
 ];
 const schemaFertig = new WeakSet();
 async function schema(env) {
@@ -115,7 +117,7 @@ export default {
       if (geheim && !(await unipileSignaturOk(roh, req.headers.get('unipile-signature'), geheim))) return new Response('Signatur ungültig', { status: 401 });
       let d = {}; try { d = JSON.parse(roh); } catch {}
       await merke(env, 'unipile_zuletzt', Date.now());
-      if (d.type === 'message.new' && d.payload && (!env.UNIPILE_ACCOUNT_ID || d.account_id === env.UNIPILE_ACCOUNT_ID)) await unipileAblegen(env, d.account_id || env.UNIPILE_ACCOUNT_ID, d.payload);
+      if (d.type === 'message.new' && d.payload && (!env.UNIPILE_ACCOUNT_ID || d.account_id === env.UNIPILE_ACCOUNT_ID)) { await unipileAblegen(env, d.account_id || env.UNIPILE_ACCOUNT_ID, d.payload); await zaehle(env, 'unipile', 'nachricht', 0); }
       return new Response('ok');
     }
 
@@ -132,6 +134,7 @@ export default {
       if (aus && url.pathname === '/twilio/aufnahme') return new Response('ok');
       if (url.pathname === '/twilio/anruf') {
         await merke(env, 'twilio_zuletzt', Date.now());
+        await zaehle(env, 'twilio', 'anruf', 0);
         const profil = (await lesen(env, 'einstellungen', 'profil'))?.obj || {};
         const ansage = profil.mailboxAnsage || `Guten Tag, Sie sind mit der Mailbox${profil.name ? ' von ' + profil.name : ''} verbunden. Bitte sprechen Sie nach dem Signalton. Ich melde mich zurück.`;
         const von = p.From || '';
@@ -195,6 +198,12 @@ export default {
       const h = new Headers();
       for (const k of ['content-type', 'request-id', 'retry-after', 'x-should-retry']) if (r.headers.get(k)) h.set(k, r.headers.get(k));
       for (const [k, v] of Object.entries(cors)) h.set(k, v);
+      // Verbrauch mitschreiben: nur fertige Antworten (kein Stream), Token-Zählen kostet nichts
+      if (r.ok && pfad === '/v1/messages' && /json/.test(r.headers.get('content-type') || '')) {
+        const text = await r.text();
+        try { await claudeZaehlen(env, JSON.parse(text)); } catch {}
+        return new Response(text, { status: r.status, headers: h });
+      }
       return new Response(r.body, { status: r.status, headers: h });
     }
 
@@ -256,6 +265,7 @@ export default {
         const d = await r.json().catch(() => ({}));
         if (!r.ok) return json({ fehler: d.detail || d.title || d.message || `Senden über Unipile fehlgeschlagen (${r.status})` }, 502);
         const mid = Array.isArray(d.message_id) ? d.message_id[0] : d.message_id;
+        await zaehle(env, 'unipile', 'gesendet', 0);
         return json({ ok: true, id: mid || d.id || '', chat: d.chat_id || chat || '' });
       }
       if (!env.WA_TOKEN || !env.WA_PHONE_ID) return json({ fehler: 'WhatsApp ist auf dem Server noch nicht eingerichtet.' }, 501);
@@ -269,6 +279,7 @@ export default {
         const code = antwort?.error?.code;
         return json({ fehler: code === 131047 ? 'Das 24-Stunden-Fenster ist abgelaufen. Bitte normal über WhatsApp schreiben.' : (antwort?.error?.message || 'Senden fehlgeschlagen'), code }, 502);
       }
+      await zaehle(env, 'whatsapp', 'gesendet', 0);
       return json({ ok: true, id: antwort.messages?.[0]?.id });
     }
 
@@ -369,10 +380,23 @@ export default {
       }
       const pcm = new Uint8Array(await r.arrayBuffer());
       const rate = Number(r.headers.get('x-sample-rate')) || 24000;
+      await zaehle(env, 'kugel', 'sekunden', pcm.length / (rate * 2));
+      await zaehle(env, 'kugel', 'zeichen', t.length, 0);
       return new Response(wav(pcm, rate), { headers: { 'Content-Type': 'audio/wav', 'Cache-Control': 'no-store', ...cors } });
     }
 
-    if (url.pathname === '/api/status') return json({ ok: true, version: 7, stimme: !!env.KUGEL_API_KEY, claude: !!env.ANTHROPIC_API_KEY, abschreiben: !!(env.AI || env.STT_URL), whatsapp: waDa(env), unipile: !!(env.UNIPILE_KEY && env.UNIPILE_ACCOUNT_ID), twilio: !!(env.TWILIO_SID && env.TWILIO_TOKEN) });
+    // ---------- Kosten: gemessener Verbrauch je Monat, bei Twilio zusätzlich die echte Abrechnung ----------
+    if (url.pathname === '/api/kosten' && req.method === 'GET') {
+      const monat = /^\d{4}-(0[1-9]|1[0-2])$/.test(url.searchParams.get('monat') || '') ? url.searchParams.get('monat') : monatJetzt();
+      const { results: verbrauch = [] } = await env.DB.prepare('SELECT dienst, art, menge, n FROM verbrauch WHERE monat = ? ORDER BY dienst, art').bind(monat).all();
+      const { results: m = [] } = await env.DB.prepare('SELECT DISTINCT monat FROM verbrauch ORDER BY monat DESC LIMIT 24').all();
+      const monate = [...new Set([monatJetzt(), ...m.map(z => z.monat)])].sort().reverse();
+      const seit = Number((await env.DB.prepare(`SELECT v FROM meta WHERE k = 'verbrauch_seit'`).first())?.v) || 0;
+      const twilio = env.TWILIO_SID && env.TWILIO_TOKEN ? await twilioAbrechnung(env, monat) : null;
+      return json({ monat, monate, verbrauch, seit, twilio, dienste: { claude: !!env.ANTHROPIC_API_KEY, kugel: !!env.KUGEL_API_KEY, twilio: !!(env.TWILIO_SID && env.TWILIO_TOKEN), unipile: !!(env.UNIPILE_KEY && env.UNIPILE_ACCOUNT_ID), whatsapp: waDa(env), abschreiben: !!(env.AI || env.STT_URL) } });
+    }
+
+    if (url.pathname === '/api/status') return json({ ok: true, version: 8, kosten: true, stimme: !!env.KUGEL_API_KEY, claude: !!env.ANTHROPIC_API_KEY, abschreiben: !!(env.AI || env.STT_URL), whatsapp: waDa(env), unipile: !!(env.UNIPILE_KEY && env.UNIPILE_ACCOUNT_ID), twilio: !!(env.TWILIO_SID && env.TWILIO_TOKEN) });
 
     return json({ fehler: 'Unbekannter Pfad' }, 404);
   }
@@ -474,14 +498,16 @@ export function base64(bytes) {
   for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return btoa(bin);
 }
-async function abschreiben(env, bytes) {
+// sek: Länge der Aufnahme, falls bekannt; sonst grob aus der Dateigröße geschätzt (komprimierte Sprache ≈ 2 KB je Sekunde)
+async function abschreiben(env, bytes, sek = 0) {
   if (!bytes?.length || bytes.length > MAX_AUDIO) return '';
   const eingabe = { audio: base64(bytes), language: 'de', task: 'transcribe' };
+  if (!env.STT_URL && !env.AI) return '';
+  await zaehle(env, 'cloudflare', 'abschreiben', Number(sek) > 0 ? Number(sek) : bytes.length / 2000);
   if (env.STT_URL) { // nur Tests
     const r = await fetch(env.STT_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ modell: STT_MODELL, ...eingabe }) });
     return String((await r.json()).text || '').trim();
   }
-  if (!env.AI) return '';
   const r = await env.AI.run(STT_MODELL, eingabe);
   return String(r?.text || '').trim();
 }
@@ -741,7 +767,8 @@ async function twilioAblegen(env, p, von) {
   if (!/^https:\/\/api\.twilio\.com\//.test(p.RecordingUrl) && !(env.TWILIO_API && p.RecordingUrl.startsWith(env.TWILIO_API))) return; // nur echte Twilio-Aufnahmen laden
   const r = await fetch(p.RecordingUrl + '.mp3', { headers: { Authorization: 'Basic ' + btoa(env.TWILIO_SID + ':' + env.TWILIO_TOKEN) } }).catch(() => null);
   const bytes = r?.ok ? new Uint8Array(await r.arrayBuffer()) : null;
-  const t = bytes ? await abschreiben(env, bytes).catch(() => '') : '';
+  await zaehle(env, 'twilio', 'aufnahme', Number(p.RecordingDuration) || 0);
+  const t = bytes ? await abschreiben(env, bytes, Number(p.RecordingDuration) || 0).catch(() => '') : '';
   const tel = /^\+?\d{6,}$/.test(von) ? '+' + nummer(von) : '';
   const e = { id, richtung: 'ein', kanal: 'tel', von: tel || 'Mailbox', tel, kontaktId: '', projektId: '', fotos: [], zeit: new Date().toISOString(), status: 'neu', roh: true, sprachnachricht: true,
     dauer: Number(p.RecordingDuration) || 0, text: t ? '[Mailbox] ' + t : `[Mailbox-Nachricht (${Number(p.RecordingDuration) || 0} s) – konnte nicht abgeschrieben werden]` };
@@ -855,6 +882,7 @@ export async function standLauf(env, { max = 10 } = {}) {
       body: JSON.stringify({ model: profil.modell || 'claude-opus-5-5', max_tokens: 8000, system, messages: [{ role: 'user', content: user }], output_config: { effort: 'low', format: { type: 'json_schema', schema: STAND_SCHEMA } } }) });
     if (!r.ok) { console.log('Stand', p.id, r.status, (await r.text()).slice(0, 200)); continue; }
     const d = await r.json();
+    await claudeZaehlen(env, d).catch(() => {});
     if (d.stop_reason === 'refusal' || d.stop_reason === 'max_tokens') continue;
     let antwort; try { antwort = JSON.parse((d.content || []).filter(b => b.type === 'text').map(b => b.text).join('')); } catch { continue; }
     // Neueste Fassung des Projekts nehmen, nur den Stand ersetzen
@@ -863,4 +891,47 @@ export async function standLauf(env, { max = 10 } = {}) {
     if (await schreiben(env, { s: 'projekte', id: p.id, t: Date.now(), obj: { ...aktuell, stand: neu.stand } }, 'server') !== false) n++;
   }
   return { aktualisiert: n };
+}
+
+// ---------- Verbrauch mitschreiben (für die Kostenübersicht) ----------
+// Monat nach deutscher Zeit, z.B. „2026-11“
+export function monatJetzt(d = new Date()) {
+  const t = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin', year: 'numeric', month: '2-digit' }).formatToParts(d);
+  return `${t.find(x => x.type === 'year').value}-${t.find(x => x.type === 'month').value}`;
+}
+// Zählt menge (Tokens, Sekunden …) und n (Anzahl Vorgänge) auf. Fehler hier dürfen nie den eigentlichen Ablauf stören.
+async function zaehle(env, dienst, art, menge = 0, n = 1) {
+  try {
+    await schema(env);
+    await env.DB.prepare('INSERT INTO verbrauch (monat, dienst, art, menge, n) VALUES (?, ?, ?, ?, ?) ON CONFLICT(monat, dienst, art) DO UPDATE SET menge = menge + excluded.menge, n = n + excluded.n')
+      .bind(monatJetzt(), dienst, String(art).slice(0, 80), Number(menge) || 0, n).run();
+    await env.DB.prepare(`INSERT OR IGNORE INTO meta (k, v) VALUES ('verbrauch_seit', ?)`).bind(String(Date.now())).run();
+  } catch (err) { console.log('Verbrauch:', err?.message || err); }
+}
+// Claude-Antwort auswerten: Tokens je Modell. Bei einem Ersatzmodell (Fallback) zählt jede Runde mit ihrem eigenen Modell.
+export function claudeVerbrauch(d) {
+  const u = d?.usage; if (!u) return [];
+  const runden = Array.isArray(u.iterations) && u.iterations.length && u.iterations.every(i => typeof i?.input_tokens === 'number') ? u.iterations.map(i => ({ ...i, model: i.model || d.model })) : [{ ...u, model: d.model }];
+  return runden.map(i => ({ modell: String(i.model || 'unbekannt').slice(0, 60), ein: i.input_tokens || 0, aus: i.output_tokens || 0, cs: i.cache_creation_input_tokens || 0, cl: i.cache_read_input_tokens || 0,
+    web: i.server_tool_use?.web_search_requests ?? u.server_tool_use?.web_search_requests ?? 0 }));
+}
+async function claudeZaehlen(env, d) {
+  for (const [i, r] of claudeVerbrauch(d).entries()) {
+    await zaehle(env, 'claude', r.modell + ':ein', r.ein, 1);
+    await zaehle(env, 'claude', r.modell + ':aus', r.aus, 0);
+    if (r.cs) await zaehle(env, 'claude', r.modell + ':cs', r.cs, 0);
+    if (r.cl) await zaehle(env, 'claude', r.modell + ':cl', r.cl, 0);
+    if (r.web && i === 0) await zaehle(env, 'claude', r.modell + ':web', r.web, 0);
+  }
+}
+// Twilio rechnet selbst ab: Summen des Monats je Kategorie (US-Dollar), direkt aus dem Twilio-Konto
+async function twilioAbrechnung(env, monat) {
+  const [j, m] = monat.split('-').map(Number);
+  const letzter = new Date(Date.UTC(j, m, 0)).getUTCDate();
+  const r = await twilioApi(env, `Accounts/${env.TWILIO_SID}/Usage/Records.json?StartDate=${monat}-01&EndDate=${monat}-${String(letzter).padStart(2, '0')}&PageSize=1000`).catch(() => null);
+  if (!r?.ok) return { fehler: r ? `Twilio antwortet mit ${r.status}` : 'Twilio nicht erreichbar' };
+  const d = await r.json().catch(() => ({}));
+  const posten = (d.usage_records || []).map(x => ({ kategorie: String(x.category || ''), text: String(x.description || x.category || ''), preis: Number(x.price) || 0, menge: Number(x.usage) || 0, einheit: String(x.usage_unit || ''), waehrung: String(x.price_unit || 'usd').toUpperCase() }));
+  const summe = posten.find(x => x.kategorie === 'totalprice');
+  return { summe: summe ? summe.preis : null, waehrung: summe?.waehrung || posten[0]?.waehrung || 'USD', posten: posten.filter(x => x.kategorie !== 'totalprice' && x.preis > 0) };
 }

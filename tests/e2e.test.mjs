@@ -197,6 +197,29 @@ test('Zwei iPhones: Anmeldung, Startpaket, Sync, Löschen, WhatsApp, Claude übe
   await a.p.click('#verb [data-a="verb-trennen"][data-art="gmail"]');
   await a.p.locator('#verb .verb[data-art="gmail"] [data-a="verb-trennen"]').waitFor({ state: 'detached', timeout: 5000 });
   assert.equal((await fetch(ziel, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"v":2,"nachrichten":[]}' })).status, 410);
+
+  // Kosten: Kurzübersicht in den Einstellungen, Einzelheiten, eigene Preise, Datei
+  await a.p.waitForFunction(() => /Summe/.test(document.querySelector('#kosten-kurz')?.textContent || ''), null, { timeout: 8000 });
+  const kurz = await a.p.textContent('#kosten-kurz');
+  assert.match(kurz, /Claude \(KI\)/); assert.match(kurz, /\d,\d\d\s€/); assert.doesNotMatch(kurz, /Unipile|Twilio|KugelAudio/, 'nicht eingerichtete Dienste fehlen');
+  await a.p.click('#e-kosten');
+  await sichtbar(a.p, '#k-monat');
+  let detail = await a.p.textContent('#blatt-inhalt');
+  assert.match(detail, /Anfragen/); assert.match(detail, /Tokens rein/); assert.match(detail, /Gezählt wird seit/); assert.doesNotMatch(detail, /Fixkosten je Monat(ca\. )?\d/);
+  await a.p.fill('#k-kurs', '1,0'); await a.p.fill('#k-neu-name', 'Domain'); await a.p.fill('#k-neu-eur', '2,5');
+  await a.p.click('#k-ok');
+  await text(a.p, 'Preise gespeichert');
+  await a.p.waitForFunction(() => /Domain/.test(document.querySelector('#blatt-inhalt').textContent), null, { timeout: 5000 });
+  detail = await a.p.textContent('#blatt-inhalt');
+  assert.match(detail, /Fixkosten je Monat\s*2,50\s€/); assert.match(detail, /Kurs 1\./);
+  assert.equal(await a.p.inputValue('#k-kurs'), '1');
+  const [datei] = await Promise.all([a.p.waitForEvent('download', { timeout: 5000 }), a.p.click('#k-datei')]);
+  assert.match(datei.suggestedFilename(), /^klaudi-kosten-\d{4}-\d{2}\.csv$/);
+  const csv = require('node:fs').readFileSync(await datei.path(), 'utf8');
+  assert.match(csv, /Monat;Dienst;Posten;Menge;Euro;Quelle/); assert.match(csv, /"Domain";"Fixkosten";"1 Monat";2,5000/);
+  await a.p.click('#k-standard');
+  await text(a.p, 'Standardpreise gelten wieder');
+  await a.p.waitForFunction(() => !/Domain/.test(document.querySelector('#blatt-inhalt').textContent), null, { timeout: 5000 });
   await a.p.click('#blatt [data-a="zu"]');
 
   // Abmelden auf B → Anmeldung erscheint, Sitzung ist ungültig

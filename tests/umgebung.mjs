@@ -34,7 +34,7 @@ export async function attrappe() {
       const b = JSON.parse(body || '{}');
       a.claude.push({ url: req.url, headers: req.headers, body: b });
       const inhalt = a.claudeAntwort ? a.claudeAntwort(b) : { ok: true };
-      return send(200, { id: 'msg_test', type: 'message', role: 'assistant', model: b.model, stop_reason: 'end_turn', content: [{ type: 'text', text: typeof inhalt === 'string' ? inhalt : JSON.stringify(inhalt) }], usage: { input_tokens: 1, output_tokens: 1 } });
+      return send(200, { id: 'msg_test', type: 'message', role: 'assistant', model: b.model, stop_reason: 'end_turn', content: [{ type: 'text', text: typeof inhalt === 'string' ? inhalt : JSON.stringify(inhalt) }], usage: a.claudeUsage || { input_tokens: 1, output_tokens: 1 } });
     }
     if (req.url.startsWith('/v2/')) { // Unipile API v2
       a.unipile.push({ url: req.url, method: req.method, headers: req.headers, body });
@@ -58,6 +58,7 @@ export async function attrappe() {
       a.twilio.push({ url: req.url, headers: req.headers });
       if (req.headers.authorization !== 'Basic ' + Buffer.from('AC123:twilio-token').toString('base64')) return send(401, { message: 'auth' });
       if (req.url === '/2010-04-01/Accounts/AC123/IncomingPhoneNumbers.json') return send(200, { incoming_phone_numbers: a.twNummern });
+      if (req.url.startsWith('/2010-04-01/Accounts/AC123/Usage/Records.json')) return a.twUsage ? send(200, { usage_records: a.twUsage }) : send(500, { message: 'kaputt' });
       const pn = req.url.match(/^\/2010-04-01\/Accounts\/AC123\/IncomingPhoneNumbers\/(PN\w+)\.json$/);
       if (pn && req.method === 'POST') { const n = a.twNummern.find(x => x.sid === pn[1]); if (!n) return send(404, {}); const f = new URLSearchParams(body); n.voice_url = f.get('VoiceUrl'); n.voice_method = f.get('VoiceMethod'); return send(200, n); }
       return send(200, crypto.randomBytes(30 * 1024), 'audio/mpeg');

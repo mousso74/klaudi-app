@@ -77,6 +77,8 @@ In der App unter ••• → Einstellungen → „Verbindungen“ steht für i
 
 ## Kosten
 
+**Kostenübersicht in der App** (Einstellungen → Kosten): Der Server schreibt bei jeder Nutzung den Verbrauch in die Tabelle `verbrauch` (je Monat, Dienst und Posten): Claude-Tokens je Modell (Eingang, Ausgang, Cache, Websuchen; nur Anfragen über `/claude/*` und den Stand-Lauf), KugelAudio-Sekunden und -Zeichen, Mailbox-Anrufe und Aufnahmesekunden, abgeschriebene Aufnahmen (Workers AI), WhatsApp-Nachrichten über Unipile und die Cloud API. `GET /api/kosten?monat=JJJJ-MM` liefert diese Zahlen und bei Twilio zusätzlich die echte Abrechnung des Monats (Usage Records). Bewertet wird in der App mit den Preisen aus `js/kosten.js`; Dollarkurs, KugelAudio-Preis und Fixkosten lassen sich in der App anpassen.
+
 Cloudflare Workers und D1 im kostenlosen Plan: 100.000 Anfragen pro Tag, 5 Mio. gelesene und 100.000 geschriebene Zeilen pro Tag, 5 GB Speicher. Für eine Person mit mehreren Geräten reicht das deutlich.
 
 ## Tests

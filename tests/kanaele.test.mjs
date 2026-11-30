@@ -9,7 +9,7 @@ const signiert = (body, geheim = 'whsec-test-geheim', t = Math.floor(Date.now() 
 let W, A;
 before(async () => {
   A = await attrappe();
-  W = await worker({ APP_PASSWORT: PASSWORT, ANTHROPIC_API_KEY: ANTHROPIC_KEY, STT_URL: A.url + '/stt', UNIPILE_DSN: A.url + '/v2', UNIPILE_KEY: 'unipile-key', UNIPILE_ACCOUNT_ID: 'acc_01test',
+  W = await worker({ APP_PASSWORT: PASSWORT, ANTHROPIC_API_KEY: ANTHROPIC_KEY, ANTHROPIC_URL: A.url, STT_URL: A.url + '/stt', UNIPILE_DSN: A.url + '/v2', UNIPILE_KEY: 'unipile-key', UNIPILE_ACCOUNT_ID: 'acc_01test',
     TWILIO_SID: 'AC123', TWILIO_TOKEN: 'twilio-token', TWILIO_API: A.url + '/2010-04-01/', KUGEL_API_KEY: 'eu-kugel-key', KUGEL_URL: A.url });
 });
 after(async () => { await W?.stop(); await A?.stop(); });
@@ -306,4 +306,62 @@ test('Server-Stimme (KugelAudio): nur angemeldet, Schlüssel bleibt auf dem Serv
   const f = await json('/api/stimme', { token: t, body: { text: 'Noch ein Satz.' } });
   A.kugelPleite = false;
   assert.equal(f.status, 502); assert.equal(f.d.fehler, 'Kein Guthaben bei KugelAudio.'); assert.equal(f.d.code, 'INSUFFICIENT_CREDITS');
+});
+
+test('Kosten: Server zählt Claude, Stimme, Mailbox, Abschreiben und WhatsApp mit, Twilio liefert die echte Abrechnung', async () => {
+  const t = await login();
+  assert.equal((await json('/api/kosten')).status, 401, 'nur angemeldet');
+  const vorher = (await json('/api/kosten', { token: t })).d;
+  assert.match(vorher.monat, /^\d{4}-\d{2}$/); assert.ok(vorher.monate.includes(vorher.monat));
+  assert.equal(vorher.dienste.twilio, true); assert.equal(vorher.dienste.kugel, true);
+  const z = (d, dienst, art) => d.verbrauch.find(x => x.dienst === dienst && x.art === art) || { menge: 0, n: 0 };
+  // Claude über den Server, mit Ersatzmodell-Runden; Token-Zählen kostet nichts und zählt nicht
+  A.claudeAntwort = () => 'hallo';
+  A.claudeUsage = { input_tokens: 1200, output_tokens: 300, cache_read_input_tokens: 5000, cache_creation_input_tokens: 100, server_tool_use: { web_search_requests: 2 } };
+  const claude = body => fetch(W.url + '/claude/v1/messages' + (body.pfad || ''), { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-klaudi-token': t }, body: JSON.stringify(body) });
+  let r = await claude({ model: 'claude-opus-5-5', max_tokens: 10, messages: [{ role: 'user', content: 'hi' }] });
+  assert.equal(r.status, 200); assert.equal((await r.json()).content[0].text, 'hallo', 'Antwort kommt unverändert an');
+  A.claudeUsage = { input_tokens: 999, output_tokens: 999, iterations: [{ type: 'message', model: 'claude-opus-5-5', input_tokens: 10, output_tokens: 0 }, { type: 'fallback_message', model: 'claude-opus-5', input_tokens: 20, output_tokens: 7 }] };
+  await (await claude({ model: 'claude-opus-5-5', max_tokens: 10, messages: [{ role: 'user', content: 'hi' }] })).text();
+  A.claudeUsage = null;
+  await (await fetch(W.url + '/claude/v1/messages/count_tokens', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-klaudi-token': t }, body: JSON.stringify({ model: 'claude-opus-5-5', messages: [] }) })).text();
+  // Vorlesen (0,1 s Audio)
+  assert.equal((await fetch(W.url + '/api/stimme', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t }, body: JSON.stringify({ text: 'Zwölf Zeichen' }) })).status, 200);
+  // Mailbox: Anruf und Aufnahme (20 s), wird abgeschrieben
+  const anruf = { AccountSid: 'AC123', CallSid: 'CAk', From: '+491701112233', To: '+4989123456' };
+  await (await twilio('/twilio/anruf', anruf)).text();
+  await (await twilio('/twilio/aufnahme?von=%2B491701112233', { ...anruf, RecordingSid: 'REk', RecordingUrl: A.url + '/2010-04-01/Accounts/AC123/Recordings/REk', RecordingStatus: 'completed', RecordingDuration: '20' })).text();
+  // WhatsApp-Antwort über Unipile
+  assert.equal((await json('/api/senden', { token: t, body: { an: '+49 170 1112233', text: 'Danke', chat: 'chat_k' } })).status, 200);
+
+  A.twUsage = [{ category: 'totalprice', description: 'Total Price', price: '1.75', price_unit: 'usd', usage: '1.75', usage_unit: 'usd' },
+    { category: 'calls', description: 'Voice Minutes', price: '0.25', price_unit: 'usd', usage: '1', usage_unit: 'minutes' },
+    { category: 'calls-inbound', description: 'Inbound Voice Minutes', price: '0.25', price_unit: 'usd', usage: '1', usage_unit: 'minutes' },
+    { category: 'phonenumbers', description: 'Phone Numbers', price: '1.5', price_unit: 'usd', usage: '1', usage_unit: 'numbers' },
+    { category: 'sms', description: 'SMS', price: '0', price_unit: 'usd', usage: '0', usage_unit: 'messages' }];
+  const d = (await json('/api/kosten', { token: t })).d;
+  const plus = (dienst, art) => ({ menge: z(d, dienst, art).menge - z(vorher, dienst, art).menge, n: z(d, dienst, art).n - z(vorher, dienst, art).n });
+  assert.deepEqual(plus('claude', 'claude-opus-5-5:ein'), { menge: 1210, n: 2 });
+  assert.deepEqual(plus('claude', 'claude-opus-5-5:aus'), { menge: 300, n: 0 });
+  assert.equal(plus('claude', 'claude-opus-5-5:cl').menge, 5000);
+  assert.equal(plus('claude', 'claude-opus-5-5:cs').menge, 100);
+  assert.equal(plus('claude', 'claude-opus-5-5:web').menge, 2);
+  assert.deepEqual(plus('claude', 'claude-opus-5:ein'), { menge: 20, n: 1 }, 'Ersatzmodell mit eigenem Preis');
+  assert.equal(plus('claude', 'claude-opus-5:aus').menge, 7);
+  assert.ok(Math.abs(plus('kugel', 'sekunden').menge - 0.1) < 1e-9); assert.equal(plus('kugel', 'sekunden').n, 1);
+  assert.equal(plus('kugel', 'zeichen').menge, 13);
+  assert.deepEqual(plus('twilio', 'anruf'), { menge: 0, n: 1 });
+  assert.deepEqual(plus('twilio', 'aufnahme'), { menge: 20, n: 1 });
+  assert.deepEqual(plus('cloudflare', 'abschreiben'), { menge: 20, n: 1 }, 'Länge der Aufnahme von Twilio');
+  assert.equal(plus('unipile', 'gesendet').n, 1);
+  assert.ok(d.seit > 0);
+  assert.equal(d.twilio.summe, 1.75); assert.equal(d.twilio.waehrung, 'USD');
+  assert.deepEqual(d.twilio.posten.map(p => p.kategorie), ['calls', 'calls-inbound', 'phonenumbers'], 'ohne Summe und ohne kostenlose Posten');
+  assert.match(A.twilio.at(-1).url, new RegExp(`StartDate=${d.monat}-01&EndDate=${d.monat}-(28|29|30|31)`));
+  // Twilio kaputt → ehrliche Meldung statt Absturz; anderer Monat ohne Verbrauch
+  A.twUsage = null;
+  const f = (await json('/api/kosten?monat=2020-02', { token: t })).d;
+  assert.equal(f.monat, '2020-02'); assert.deepEqual(f.verbrauch, []); assert.equal(f.twilio.fehler, 'Twilio antwortet mit 500');
+  assert.match(A.twilio.at(-1).url, /StartDate=2020-02-01&EndDate=2020-02-29/);
+  assert.equal((await json('/api/kosten?monat=boese', { token: t })).d.monat, d.monat, 'ungültiger Monat → aktueller');
 });

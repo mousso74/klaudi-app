@@ -6,8 +6,9 @@ import { esc, KANAELE, ROLLEN, kuerzel, zeitKurz, isoTag, langDatum, wt, terminS
 import { demoDaten } from './demo.js';
 import { vormerken, allesVormerken, anmelden, abgleichen, nehmen, lokalBehalten } from './sync.js';
 import { SERVER } from './config.js';
+import { kostenRechnen, kostenCsv, kostenEinstellungen, euro, STANDARD as KOSTEN_STANDARD, PREISE_STAND } from './kosten.js';
 
-const APP_VERSION = '1.9.7';
+const APP_VERSION = '1.10.0';
 const $ = s => document.querySelector(s);
 // Vorlesen mit der in den Einstellungen gewählten Stimme und dem Tempo dieses Geräts
 // Vorlesen: Server-Stimme (KugelAudio „Tanja“), wenn eingerichtet und gewählt; sonst oder bei Fehler die Stimme des Geräts
@@ -1211,6 +1212,7 @@ function einstellungenBlatt() {
     <div class="knoepfe"><button class="knopf" id="e-probe">${ic('i-laut')}Probe hören</button></div>
     <p class="hinweis" id="e-stimme-hinweis">${STIMM_TIPP}</p>
     ${verbunden() ? `<h3>Verbindungen</h3><div id="verb"><p class="hinweis">Lade den Stand vom Server …</p></div>` : ''}
+    ${verbunden() ? `<h3>Kosten</h3><div id="kosten-kurz"><p class="hinweis">Lade die Kosten vom Server …</p></div><div class="knoepfe"><button class="knopf" id="e-kosten">Kosten im Detail</button></div>` : ''}
     <h3>Nicht speichern</h3>
     ${(e.gesperrt || []).length ? (e.gesperrt || []).map((g, i) => `<div class="sperre"><span>${esc(g.name || g.tel || g.email)}${g.name && (g.tel || g.email) ? ' · ' + esc(g.tel || g.email) : ''}</span><button class="knopf klein" data-a="sperre-weg" data-i="${i}">Wieder speichern</button></div>`).join('') : '<p class="hinweis">Von niemandem ausgeschlossen. Über „Nicht speichern“ an einer Nachricht lässt sich ein Absender ausschließen.</p>'}
     <h3>Konto</h3>
@@ -1254,6 +1256,8 @@ function einstellungenBlatt() {
   // Beim Öffnen frisch beim Server nachfragen, ob die klaudi-Stimme da ist (ohne App-Neustart)
   if (verbunden()) faehigkeitenHolen({ still: true }).then(() => stimmenFuellen());
   if (verbunden()) verbindungenLaden();
+  if (verbunden()) kostenKurzLaden();
+  $('#e-kosten') && ($('#e-kosten').onclick = () => kostenBlatt());
   $('#e-probe').onclick = ev => vorlesenTaste(ev.currentTarget, 'Guten Morgen. Erika Elektro schreibt: Das Kabel im Erdgeschoss liegt, die Abnahme kann am Freitag um acht Uhr kommen.', { stimme: $('#e-stimme').value, tempo: $('#e-tempo').value });
   const abendLesen = () => { const an = $('#e-abend').checked, uhrzeit = $('#e-abend-zeit').value || '18:30', a = S.einst.abendfrage || {}; return { an, uhrzeit, seit: an && a.an && a.seit ? a.seit : isoTag(new Date()) }; };
   $('#e-ok').onclick = async () => { await einstSpeichern(lies()); toast('Gespeichert.'); blattZu(); render(); };
@@ -1489,6 +1493,66 @@ async function kalenderAbo() {
       <div class="knoepfe"><a class="knopf ja" href="${esc(url.replace(/^https?:/, 'webcal:'))}">${ic('i-kal')}Abonnieren</a></div>
       <p class="hinweis">Der Link ist geheim und gehört nur dir. Erinnerungen zeigt das iPhone bei Abos nur, wenn unter Einstellungen → Kalender → Accounts → Abonnierte Kalender „Hinweise entfernen“ aus ist.</p>`);
   } catch (err) { toast(err.message, 5000); }
+}
+
+// ---------- Kosten: Verbrauch zählt der Server, bewertet wird mit den Preisen aus js/kosten.js ----------
+const monatName = m => { const [j, mm] = String(m).split('-').map(Number); return new Date(j, mm - 1, 1).toLocaleDateString('de-DE', { month: 'long', year: 'numeric' }); };
+const kostenFehler = err => /Unbekannter Pfad/.test(err.message) ? 'Der Server ist noch nicht auf dem neuesten Stand. Nach dem nächsten Server-Update zählt er die Kosten mit.' : 'Kosten nicht abrufbar: ' + err.message;
+const kostenBetrag = (eur, annahme) => eur === null || eur === undefined ? '' : (annahme ? 'ca. ' : '') + euro(eur);
+function kostenListe(r, { genau = false } = {}) {
+  let h = '';
+  for (const d of r.dienste) {
+    const annahme = d.quelle === 'geschätzt' || d.posten.some(p => p.annahme);
+    h += `<div class="kosten-dienst"><div class="kosten-zeile"><b>${esc(d.name)}</b><b>${d.quelle === 'Pauschale' ? 'siehe Fixkosten' : kostenBetrag(d.eur, annahme)}</b></div>`;
+    if (genau) h += `<p class="kosten-quelle">${esc(d.quelle === 'laut Twilio' ? 'Echte Abrechnung aus dem Twilio-Konto' : d.quelle === 'Pauschale' ? 'Kosten stecken in der Monatspauschale (unten bei Fixkosten)' : d.quelle === 'geschätzt' ? 'Geschätzt aus den gezählten Anrufen' : 'Von klaudi gezählt, mit Listenpreis bewertet')}</p>`
+      + d.posten.map(p => `<div class="kosten-zeile klein"><span>${esc(p.text)}${p.menge ? `<small>${esc(p.menge)}</small>` : ''}</span><span>${kostenBetrag(p.eur, p.annahme)}</span></div>`).join('');
+    h += '</div>';
+  }
+  if (r.fix.length) h += `<div class="kosten-dienst"><div class="kosten-zeile"><b>Fixkosten je Monat</b><b>${kostenBetrag(r.fixSumme, r.fix.some(f => f.annahme))}</b></div>`
+    + (genau ? r.fix.map(f => `<div class="kosten-zeile klein"><span>${esc(f.name)}${f.annahme ? '<small>Annahme, bitte unten anpassen</small>' : ''}</span><span>${kostenBetrag(f.eur, f.annahme)}</span></div>`).join('') : '') + '</div>';
+  h += `<div class="kosten-zeile summe"><b>Summe</b><b>${euro(r.summe)}</b></div>`;
+  return h;
+}
+async function kostenKurzLaden() {
+  let d; try { d = await worker('/api/kosten'); } catch (err) { const b = $('#kosten-kurz'); if (b) b.innerHTML = `<p class="hinweis warn">${esc(kostenFehler(err))}</p>`; return; }
+  const box = $('#kosten-kurz'); if (!box) return;
+  const r = kostenRechnen(d, S.einst.kosten);
+  box.innerHTML = `<p class="hinweis">${esc(monatName(d.monat))}, bisher. „ca.“ heißt: geschätzt oder Preis angenommen.</p>` + kostenListe(r);
+}
+async function kostenBlatt(monat = '') {
+  let d;
+  try { d = await worker('/api/kosten' + (monat ? '?monat=' + encodeURIComponent(monat) : '')); } catch (err) { return toast(kostenFehler(err), 8000); }
+  const r = kostenRechnen(d, S.einst.kosten), k = kostenEinstellungen(S.einst.kosten);
+  const zahl = n => String(n).replace('.', ',');
+  blatt(kopfBlatt('Kosten') + `
+    <label class="feld"><span>Monat</span><select id="k-monat">${d.monate.map(m => `<option value="${m}" ${m === d.monat ? 'selected' : ''}>${esc(monatName(m))}</option>`).join('')}</select></label>
+    ${kostenListe(r, { genau: true })}
+    ${r.hinweise.map(h => `<p class="hinweis warn">${esc(h)}</p>`).join('')}
+    <p class="hinweis">So entsteht die Übersicht: Der klaudi-Server schreibt bei jeder Nutzung mit, was verbraucht wurde (Claude-Tokens, Vorlese-Sekunden, Anrufe, abgeschriebene Aufnahmen) und rechnet es mit den Listenpreisen um. Twilio liefert die echte Abrechnung direkt. „ca.“ heißt: geschätzt oder Preis angenommen. Dollarpreise mit Kurs ${zahl(r.usdEur)}. Preise Stand ${PREISE_STAND}.${d.seit ? ` Gezählt wird seit ${esc(zeitKurz(new Date(d.seit).toISOString()))}.` : ' Bisher wurde noch nichts gezählt.'} Claude-Anfragen, die ein Gerät ohne Server direkt stellt, sind nicht dabei.</p>
+    <div class="knoepfe"><button class="knopf" id="k-datei">Als Datei sichern</button></div>
+    <h3>Preise anpassen</h3>
+    <label class="feld"><span>Dollarkurs (1 US-Dollar in Euro)</span><input id="k-kurs" inputmode="decimal" value="${zahl(k.usdEur)}"></label>
+    <label class="feld"><span>KugelAudio: Euro je Audiominute</span><input id="k-kugel" inputmode="decimal" value="${zahl(k.kugelEurMin)}"></label>
+    <p class="hinweis">Fixkosten je Monat in Euro (Abos, Grundgebühren). Die Twilio-Nummer steht schon in der Twilio-Abrechnung.</p>
+    <div id="k-fix">${k.fix.map(f => `<label class="feld"><span>${esc(f.name)}</span><input data-fix="${esc(f.id)}" data-name="${esc(f.name)}" inputmode="decimal" value="${zahl(f.eur)}"></label>`).join('')}</div>
+    <div class="kosten-neu"><input id="k-neu-name" placeholder="Weitere Fixkosten, z.B. Domain"><input id="k-neu-eur" inputmode="decimal" placeholder="€/Monat"></div>
+    <div class="knoepfe"><button class="knopf ja" id="k-ok">Preise speichern</button><button class="knopf" id="k-standard">Standardpreise</button></div>`);
+  $('#k-monat').onchange = e => kostenBlatt(e.target.value);
+  $('#k-datei').onclick = () => dateiTeilenOderLaden(`klaudi-kosten-${d.monat}.csv`, kostenCsv(d.monat, r), 'text/csv');
+  const lies = v => { const n = Number(String(v).trim().replace(/\s/g, '').replace(',', '.')); return String(v).trim() !== '' && Number.isFinite(n) && n >= 0 ? n : null; };
+  $('#k-ok').onclick = async () => {
+    const kurs = lies($('#k-kurs').value), kugel = lies($('#k-kugel').value);
+    if (kurs === null || kurs === 0 || kugel === null) return toast('Bitte Zahlen eintragen, z.B. 0,86.');
+    const fix = [...document.querySelectorAll('#k-fix [data-fix]')].map(i => ({ id: i.dataset.fix, name: i.dataset.name, eur: lies(i.value) ?? 0 }))
+      .filter(f => { const s = KOSTEN_STANDARD.fix.find(x => x.id === f.id); return !s || s.eur !== f.eur || (S.einst.kosten?.fix || []).some(x => x.id === f.id); });
+    const neuName = $('#k-neu-name').value.trim(), neuEur = lies($('#k-neu-eur').value);
+    if (neuName && neuEur !== null) fix.push({ id: 'f' + neueId().slice(-6), name: neuName.slice(0, 60), eur: neuEur });
+    const alt = S.einst.kosten || {};
+    await einstSpeichern({ ...S.einst, kosten: { usdEur: kurs === KOSTEN_STANDARD.usdEur && alt.usdEur === undefined ? undefined : kurs, kugelEurMin: kugel === KOSTEN_STANDARD.kugelEurMin && alt.kugelEurMin === undefined ? undefined : kugel, fix } });
+    toast('Preise gespeichert.');
+    kostenBlatt(d.monat);
+  };
+  $('#k-standard').onclick = async () => { if (!confirm('Alle eigenen Preise und Fixkosten zurücksetzen?')) return; await einstSpeichern({ ...S.einst, kosten: {} }); toast('Standardpreise gelten wieder.'); kostenBlatt(d.monat); };
 }
 
 // ---------- Verbindungen: Stand je Anbindung, Verbinden und Trennen ----------
