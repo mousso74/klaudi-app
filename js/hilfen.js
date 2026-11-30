@@ -177,5 +177,44 @@ export function vorlesen(text, { beiEnde, stimme = '', tempo = 1 } = {}) {
   speechSynthesis.speak(u);
   return true;
 }
-export function vorlesenStopp() { if ('speechSynthesis' in window) speechSynthesis.cancel(); sprecher = null; }
+export function vorlesenStopp() {
+  if ('speechSynthesis' in window) speechSynthesis.cancel();
+  if (audioEl) { try { audioEl.pause(); } catch {} audioEl.onended = audioEl.onerror = null; }
+  sprecher = null;
+}
+
+// Server-Stimme: der Server liefert eine WAV-Datei, gespielt über EIN Audio-Element. iOS spielt Ton nur nach einem Tippen ab:
+// deshalb wird das Element beim Tippen sofort (mit Stille) gestartet und danach mit der fertigen Aufnahme weiterverwendet.
+let audioEl = null;
+const STILLE = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA=';
+const aufnahmen = new Map(); // Text → Blob-URL, damit dasselbe nicht zweimal bezahlt wird
+export function audioEntsperren() {
+  try {
+    if (!audioEl) { audioEl = new Audio(); audioEl.preload = 'auto'; }
+    if (!audioEl.src || audioEl.src === STILLE || audioEl.ended || audioEl.paused) { audioEl.src = STILLE; audioEl.play()?.catch?.(() => {}); }
+  } catch {}
+}
+// holen(text) → Promise<Blob>; scheitert es (kein Netz, kein Guthaben, Abspielen blockiert), liest rueckfall(grund) mit der Gerätestimme
+export function vorlesenServer(text, { holen, beiEnde, rueckfall, schluessel = '' } = {}) {
+  vorlesenStopp();
+  audioEntsperren();
+  const ich = { server: true };
+  sprecher = ich;
+  const k = schluessel + '|' + text;
+  (async () => {
+    let url = aufnahmen.get(k);
+    if (!url) {
+      const blob = await holen(text);
+      url = URL.createObjectURL(blob);
+      aufnahmen.set(k, url);
+      if (aufnahmen.size > 30) { const [alt, u] = aufnahmen.entries().next().value; URL.revokeObjectURL(u); aufnahmen.delete(alt); }
+    }
+    if (sprecher !== ich) return; // inzwischen gestoppt
+    audioEl.onended = () => { if (sprecher === ich) sprecher = null; beiEnde?.(); };
+    audioEl.onerror = () => { if (sprecher === ich) { sprecher = null; rueckfall?.('Abspielen fehlgeschlagen'); } };
+    audioEl.src = url;
+    await audioEl.play();
+  })().catch(err => { if (sprecher === ich) { sprecher = null; rueckfall?.(err?.message || String(err)); } });
+  return true;
+}
 export const liestVor = () => !!sprecher;

@@ -11,6 +11,9 @@ crons = ["23 * * * *"]
 GRAPH_VERSION = "v23.0"
 APP_ORIGIN = "https://mousso74.github.io"
 APP_PFAD = "/klaudi-app/"
+# Vorlese-Stimme (KugelAudio): Tanja, deutsch
+KUGEL_STIMME = "1704"
+KUGEL_MODELL = "kugel-3.5"
 
 # Die ID setzt der GitHub-Workflow beim Deployment automatisch ein.
 [[d1_databases]]

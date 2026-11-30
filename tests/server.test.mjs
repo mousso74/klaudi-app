@@ -39,8 +39,10 @@ test('Anmeldung: falsches Passwort, richtiges Passwort, geschützte Pfade', asyn
   assert.equal(x.status, 401);
   x = await json('/api/login', { body: { passwort: PASSWORT, geraet: 'iPhone' } });
   assert.equal(x.status, 200); assert.equal(x.d.token.length, 64); assert.equal(x.d.claude, true); assert.equal(x.d.whatsapp, true);
-  x = await json('/api/status', { token: x.d.token });
-  assert.equal(x.status, 200); assert.equal(x.d.version, 6); assert.equal(x.d.abschreiben, true);
+  const tk = x.d.token;
+  x = await json('/api/status', { token: tk });
+  assert.equal((await json('/api/stimme', { token: tk, body: { text: 'Hallo' } })).status, 501, 'ohne KUGEL_API_KEY: nicht eingerichtet');
+  assert.equal(x.status, 200); assert.equal(x.d.version, 7); assert.equal(x.d.stimme, false); assert.equal(x.d.abschreiben, true);
 });
 
 test('Anmeldung: Sperre nach 10 Fehlversuchen je IP', async () => {

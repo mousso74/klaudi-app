@@ -2,15 +2,30 @@ import { db, einstellungen, einstellungenSpeichern, neueId, exportieren, importi
 import { ordnen, ueberarbeiten, sprechen, schluesselTesten, fehlerText, standFortschreiben, STANDARD_MODELL, STANDARD_STIL } from './ki.js';
 import { regelZuordnung, ausgehendZuordnung, zone, treffer, e164, kollisionen, kontaktVorschlaege, gleicheNummer, nummernVon, adressenVon, hatNummer, hatAdresse, doppelteFinden, zielVonPaar, kontakteVereinen, kurznamen, kurznamenVorschlag, beteiligteEinmalig, kontaktDatenImText } from './rechnen.js';
 import { standVeraltet, zaehltFuerStand, STAND_THEMEN } from './stand.js';
-import { esc, KANAELE, ROLLEN, kuerzel, zeitKurz, isoTag, langDatum, wt, terminStart, sendeLink, bildVerkleinern, ics, dateiTeilenOderLaden, spracheStarten, vorlesen as vorlesenRoh, vorlesenStopp, liestVor, deutscheStimmen, stimmenLaden, stimmQualitaet, stimmName } from './hilfen.js';
+import { esc, KANAELE, ROLLEN, kuerzel, zeitKurz, isoTag, langDatum, wt, terminStart, sendeLink, bildVerkleinern, ics, dateiTeilenOderLaden, spracheStarten, vorlesen as vorlesenRoh, vorlesenServer, vorlesenStopp, liestVor, deutscheStimmen, stimmenLaden, stimmQualitaet, stimmName } from './hilfen.js';
 import { demoDaten } from './demo.js';
 import { vormerken, allesVormerken, anmelden, abgleichen, nehmen, lokalBehalten } from './sync.js';
 import { SERVER } from './config.js';
 
-const APP_VERSION = '1.9.4';
+const APP_VERSION = '1.9.5';
 const $ = s => document.querySelector(s);
 // Vorlesen mit der in den Einstellungen gewählten Stimme und dem Tempo dieses Geräts
-const vorlesen = (text, opt = {}) => vorlesenRoh(text, { stimme: S.einst.stimme || '', tempo: S.einst.tempo || 1, ...opt });
+// Vorlesen: Server-Stimme (KugelAudio „Tanja“), wenn eingerichtet und gewählt; sonst oder bei Fehler die Stimme des Geräts
+const SERVER_STIMME = '__server';
+const serverStimmeAn = st => st === SERVER_STIMME && verbunden() && !!S.einst.stimmeServer;
+let stimmeFehlerGemeldet = '';
+async function stimmeHolen(text, tempo) {
+  const r = await fetch(S.einst.server + '/api/stimme', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + (S.einst.token || '') }, body: JSON.stringify({ text, tempo }) });
+  if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.fehler || 'Server-Stimme nicht erreichbar'); }
+  return r.blob();
+}
+function vorlesen(text, opt = {}) {
+  const st = opt.stimme ?? S.einst.stimme ?? '', tempo = Number(opt.tempo ?? S.einst.tempo) || 1, beiEnde = opt.beiEnde;
+  const geraet = () => vorlesenRoh(text, { stimme: st === SERVER_STIMME ? '' : st, tempo, beiEnde });
+  if (!serverStimmeAn(st)) return geraet();
+  return vorlesenServer(text, { holen: t => stimmeHolen(t, tempo), beiEnde, schluessel: String(tempo),
+    rueckfall: grund => { if (stimmeFehlerGemeldet !== grund) { stimmeFehlerGemeldet = grund; toast(grund + ' Die iPhone-Stimme liest vor.', 4000); } if (!geraet()) beiEnde?.(); } });
+}
 const laut = (id, titel = 'Vorlesen') => `<button class="laut" data-a="vorlesen" data-id="${id}" aria-label="${titel}" title="${titel}">${ic('i-laut')}</button>`;
 function vorleseText(e) {
   const v = e.vorlage, name = kontakt(e.kontaktId)?.name || e.von || (e.kanal === 'memo' ? 'Deine Notiz' : 'Unbekannt');
@@ -1169,7 +1184,7 @@ function einstellungenBlatt() {
     <label class="feld"><span>Uhrzeit der Abendfrage</span><input id="e-abend-zeit" type="time" value="${esc(e.abendfrage?.uhrzeit || '18:30')}"></label>
     <h3>Vorlesen</h3>
     <label class="schalter"><input type="checkbox" id="e-vorlesen" ${e.vorlesenAuto !== false ? 'checked' : ''}><span>Antworten auf Fragen per Sprache automatisch vorlesen</span></label>
-    <label class="feld"><span>Stimme (auf diesem Gerät)</span><select id="e-stimme"><option value="">Automatisch: beste deutsche Stimme</option></select></label>
+    <label class="feld"><span>Stimme (auf diesem Gerät)</span><select id="e-stimme">${e.stimmeServer && verbunden() ? `<option value="__server" ${e.stimme === '__server' ? 'selected' : ''}>Tanja (klaudi-Stimme)</option>` : ''}<option value="">Automatisch: beste deutsche Stimme</option></select></label>
     <label class="feld"><span>Tempo</span><input id="e-tempo" type="range" min="0.8" max="1.3" step="0.05" value="${e.tempo || 1}"></label>
     <div class="knoepfe"><button class="knopf" id="e-probe">${ic('i-laut')}Probe hören</button></div>
     <p class="hinweis" id="e-stimme-hinweis">Am natürlichsten klingen die kostenlosen Premium-Stimmen: iPhone-Einstellungen → Bedienungshilfen → Gesprochene Inhalte → Stimmen → Deutsch, dort z.B. „Anna (Premium)“ oder „Helena (Erweitert)“ laden. Danach hier auswählen.</p>
@@ -1195,13 +1210,14 @@ function einstellungenBlatt() {
   const lies = () => ({ ...S.einst, name: $('#e-name').value.trim(), firma: $('#e-firma').value.trim(), rolle: $('#e-rolle').value, signatur: $('#e-sig').value.trim(), stil: $('#e-stil').value.trim() === STANDARD_STIL ? '' : $('#e-stil').value.trim(), apiKey: $('#e-key') ? $('#e-key').value.trim() : S.einst.apiKey, modell: $('#e-modell').value.trim() || STANDARD_MODELL, effort: $('#e-effort').value, vorlesenAuto: $('#e-vorlesen').checked, stimme: $('#e-stimme').value, tempo: Number($('#e-tempo').value) || 1, abendfrage: abendLesen() });
   stimmenLaden().then(liste => {
     const sel = $('#e-stimme'); if (!sel) return;
-    sel.innerHTML = '<option value="">Automatisch: beste deutsche Stimme</option>' + liste.map((v, i) => { const n = stimmName(v), gleich = liste.filter(x => stimmName(x) === n), nr = gleich.length > 1 ? ' ' + (gleich.indexOf(v) + 1) : '';
+    sel.innerHTML = (S.einst.stimmeServer && verbunden() ? `<option value="${SERVER_STIMME}" ${S.einst.stimme === SERVER_STIMME ? 'selected' : ''}>Tanja (klaudi-Stimme)</option>` : '')
+      + '<option value="">Automatisch: beste deutsche Stimme</option>' + liste.map((v, i) => { const n = stimmName(v), gleich = liste.filter(x => stimmName(x) === n), nr = gleich.length > 1 ? ' ' + (gleich.indexOf(v) + 1) : '';
       return `<option value="${esc(v.voiceURI)}" ${v.voiceURI === S.einst.stimme ? 'selected' : ''}>${esc(n + nr)}</option>`; }).join('');
     if (!liste.length) $('#e-stimme-hinweis').textContent = 'Auf diesem Gerät gibt es keine deutsche Stimme. ' + $('#e-stimme-hinweis').textContent;
     else if (!liste.some(v => stimmQualitaet(v))) $('#e-stimme-hinweis').classList.add('warn');
   });
   if (verbunden()) verbindungenLaden();
-  $('#e-probe').onclick = () => { if (liestVor()) return vorlesenStopp(); if (!vorlesenRoh('Guten Morgen. Erika Elektro schreibt: Das Kabel im Erdgeschoss liegt, die Abnahme kann am Freitag um acht Uhr kommen.', { stimme: $('#e-stimme').value, tempo: $('#e-tempo').value })) toast('Vorlesen geht auf diesem Gerät nicht.'); };
+  $('#e-probe').onclick = () => { if (liestVor()) return vorlesenStopp(); if (!vorlesen('Guten Morgen. Erika Elektro schreibt: Das Kabel im Erdgeschoss liegt, die Abnahme kann am Freitag um acht Uhr kommen.', { stimme: $('#e-stimme').value, tempo: $('#e-tempo').value })) toast('Vorlesen geht auf diesem Gerät nicht.'); };
   const abendLesen = () => { const an = $('#e-abend').checked, uhrzeit = $('#e-abend-zeit').value || '18:30', a = S.einst.abendfrage || {}; return { an, uhrzeit, seit: an && a.an && a.seit ? a.seit : isoTag(new Date()) }; };
   $('#e-ok').onclick = async () => { await einstSpeichern(lies()); toast('Gespeichert.'); blattZu(); render(); };
   $('#e-sync') && ($('#e-sync').onclick = () => { blattZu(); synchronisieren(true); });
@@ -1275,6 +1291,7 @@ function anmeldeBlatt() {
       await allesVormerken(); // was schon auf diesem Gerät liegt, kommt mit auf den Server
       blattZu();
       await synchronisieren(true);
+      faehigkeitenHolen();
       if (!S.projekte.length) startpaketBlatt();
     } catch (err) {
       const f = $('#a-fehler'); f.hidden = false; f.textContent = err.message;
@@ -1637,6 +1654,17 @@ function korrigieren(e, i) {
   };
 }
 
+// Serverfähigkeiten auffrischen (WhatsApp, Unipile, Server-Stimme)
+function faehigkeitenHolen() {
+  if (!verbunden()) return Promise.resolve();
+  return worker('/api/status').then(st => {
+    const neu = { whatsapp: !!st.whatsapp, unipile: !!st.unipile, stimmeServer: !!st.stimme };
+    // Server-Stimme zum ersten Mal da: einmal als Vorlese-Stimme setzen (in den Einstellungen änderbar)
+    if (neu.stimmeServer && !S.einst.stimmeServerGesehen) Object.assign(neu, { stimme: SERVER_STIMME, stimmeServerGesehen: true });
+    if (Object.keys(neu).some(k => neu[k] !== S.einst[k])) return einstellungenSpeichern({ ...S.einst, ...neu }).then(e => { S.einst = e; render(); });
+  }).catch(() => {});
+}
+
 // ---------- Start ----------
 async function start() {
   await laden();
@@ -1647,7 +1675,7 @@ async function start() {
   else if (!S.einst.eingerichtet || (!verbunden() && (S.einst.server || SERVER) && !S.einst.nurLokal)) anmeldeBlatt();
   await synchronisieren();
   // Serverfähigkeiten auffrischen (z.B. WhatsApp/Unipile nachträglich eingerichtet)
-  if (verbunden()) worker('/api/status').then(st => { if (st.whatsapp !== S.einst.whatsapp || st.unipile !== S.einst.unipile) einstellungenSpeichern({ ...S.einst, whatsapp: !!st.whatsapp, unipile: !!st.unipile }).then(e => { S.einst = e; render(); }); }).catch(() => {});
+  faehigkeitenHolen();
   if (q.get('abend')) { history.replaceState(null, '', location.pathname); if (S.einst.eingerichtet) { await einstSpeichern({ ...S.einst, abendfrageTag: isoTag(new Date()) }); render(); sprechModus(); } }
   if (q.get('text')) { erfassen({ kanal: q.get('kanal') || 'wa', text: q.get('text'), von: q.get('von') || '' }); history.replaceState(null, '', location.pathname); }
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});

@@ -10,7 +10,7 @@ let W, A;
 before(async () => {
   A = await attrappe();
   W = await worker({ APP_PASSWORT: PASSWORT, ANTHROPIC_API_KEY: ANTHROPIC_KEY, STT_URL: A.url + '/stt', UNIPILE_DSN: A.url + '/v2', UNIPILE_KEY: 'unipile-key', UNIPILE_ACCOUNT_ID: 'acc_01test',
-    TWILIO_SID: 'AC123', TWILIO_TOKEN: 'twilio-token', TWILIO_API: A.url + '/2010-04-01/' });
+    TWILIO_SID: 'AC123', TWILIO_TOKEN: 'twilio-token', TWILIO_API: A.url + '/2010-04-01/', KUGEL_API_KEY: 'eu-kugel-key', KUGEL_URL: A.url });
 });
 after(async () => { await W?.stop(); await A?.stop(); });
 
@@ -288,4 +288,22 @@ test('Verbindungen: Status je Anbindung, Trennen und wieder Verbinden (Kalender,
   r = await json('/api/twilio', { token: t, body: {} });
   assert.match(r.d.hinweis, /Mehrere Nummern/); assert.ok(A.twNummern.every(x => !x.voice_url));
   A.twNummern = [];
+});
+
+test('Server-Stimme (KugelAudio): nur angemeldet, Schlüssel bleibt auf dem Server, WAV zurück, ehrliche Fehler', async () => {
+  const t = await login();
+  assert.equal((await json('/api/status', { token: t })).d.stimme, true);
+  assert.equal((await fetch(W.url + '/api/stimme', { method: 'POST', body: JSON.stringify({ text: 'Hallo' }) })).status, 401);
+  const r = await fetch(W.url + '/api/stimme', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t }, body: JSON.stringify({ text: 'Guten Morgen, das Kabel liegt.', tempo: 1.3 }) });
+  assert.equal(r.status, 200); assert.equal(r.headers.get('content-type'), 'audio/wav');
+  const b = Buffer.from(await r.arrayBuffer());
+  assert.equal(b.toString('ascii', 0, 4), 'RIFF'); assert.equal(b.toString('ascii', 8, 12), 'WAVE'); assert.equal(b.readUInt32LE(24), 24000); assert.equal(b.length, 44 + 4800);
+  const k = A.kugel.at(-1);
+  assert.equal(k.headers.authorization, 'Bearer kugel-key', 'ohne „eu-“, nur vom Server');
+  assert.deepEqual(k.body, { text: 'Guten Morgen, das Kabel liegt.', model_id: 'kugel-3.5', voice_id: 1704, language: 'de', sample_rate: 24000, speed: 1.2 });
+  assert.equal((await json('/api/stimme', { token: t, body: { text: ' ' } })).status, 400);
+  A.kugelPleite = true;
+  const f = await json('/api/stimme', { token: t, body: { text: 'Noch ein Satz.' } });
+  A.kugelPleite = false;
+  assert.equal(f.status, 502); assert.equal(f.d.fehler, 'Kein Guthaben bei KugelAudio.'); assert.equal(f.d.code, 'INSUFFICIENT_CREDITS');
 });

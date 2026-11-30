@@ -41,6 +41,7 @@ jobs:
       UNIPILE_ACCOUNT_ID: ${{ secrets.UNIPILE_ACCOUNT_ID }}
       TWILIO_SID: ${{ secrets.TWILIO_SID }}
       TWILIO_TOKEN: ${{ secrets.TWILIO_TOKEN }}
+      KUGEL_API_KEY: ${{ secrets.KUGEL_API_KEY }}
       WRANGLER_SEND_METRICS: 'false'
     steps:
       - uses: actions/checkout@v4
@@ -86,8 +87,8 @@ jobs:
         working-directory: server
         run: |
           jq -n --arg p "$APP_PASSWORT" --arg k "$ANTHROPIC_API_KEY" --arg wt "$WA_TOKEN" --arg wp "$WA_PHONE_ID" --arg as "$APP_SECRET" --arg vt "$VERIFY_TOKEN" \
-            --arg ud "$UNIPILE_DSN" --arg uk "$UNIPILE_KEY" --arg ua "$UNIPILE_ACCOUNT_ID" --arg ts "$TWILIO_SID" --arg tt "$TWILIO_TOKEN" \
-            '{APP_PASSWORT:$p, ANTHROPIC_API_KEY:$k, WA_TOKEN:$wt, WA_PHONE_ID:$wp, APP_SECRET:$as, VERIFY_TOKEN:$vt, UNIPILE_DSN:$ud, UNIPILE_KEY:$uk, UNIPILE_ACCOUNT_ID:$ua, TWILIO_SID:$ts, TWILIO_TOKEN:$tt} | with_entries(select(.value != ""))' > secrets.json
+            --arg ud "$UNIPILE_DSN" --arg uk "$UNIPILE_KEY" --arg ua "$UNIPILE_ACCOUNT_ID" --arg ts "$TWILIO_SID" --arg tt "$TWILIO_TOKEN" --arg kg "$KUGEL_API_KEY" \
+            '{APP_PASSWORT:$p, ANTHROPIC_API_KEY:$k, WA_TOKEN:$wt, WA_PHONE_ID:$wp, APP_SECRET:$as, VERIFY_TOKEN:$vt, UNIPILE_DSN:$ud, UNIPILE_KEY:$uk, UNIPILE_ACCOUNT_ID:$ua, TWILIO_SID:$ts, TWILIO_TOKEN:$tt, KUGEL_API_KEY:$kg} | with_entries(select(.value != ""))' > secrets.json
           npx wrangler secret bulk secrets.json
           rm secrets.json
 

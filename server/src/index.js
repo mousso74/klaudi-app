@@ -10,6 +10,7 @@
 //   optional für WhatsApp: WA_TOKEN, WA_PHONE_ID, APP_SECRET, VERIFY_TOKEN
 //   optional WhatsApp über Unipile (API v2): UNIPILE_KEY (API-Key), UNIPILE_ACCOUNT_ID (acc_…), optional UNIPILE_DSN (Basis, Standard https://api.unipile.com/v2)
 //   optional Mailbox über Twilio: TWILIO_SID, TWILIO_TOKEN
+//   optional Vorlese-Stimme über KugelAudio (EU): KUGEL_API_KEY; Variablen KUGEL_STIMME (Voice-ID), KUGEL_MODELL
 // Variablen (wrangler.toml): GRAPH_VERSION, APP_ORIGIN. Bindung: DB (D1)
 // Nur für Tests: ANTHROPIC_URL, GRAPH_URL (Ziel-Adressen), LANGSAM=0
 
@@ -351,11 +352,46 @@ export default {
       return json({ ok: true, ...(hinweis ? { hinweis } : {}), verbindungen: await verbindungen(env, url.origin) });
     }
 
-    if (url.pathname === '/api/status') return json({ ok: true, version: 6, claude: !!env.ANTHROPIC_API_KEY, abschreiben: !!(env.AI || env.STT_URL), whatsapp: waDa(env), unipile: !!(env.UNIPILE_KEY && env.UNIPILE_ACCOUNT_ID), twilio: !!(env.TWILIO_SID && env.TWILIO_TOKEN) });
+    // ---------- Vorlesen mit der Server-Stimme (KugelAudio, EU-Endpunkt); Schlüssel bleibt hier ----------
+    if (url.pathname === '/api/stimme' && req.method === 'POST') {
+      if (!env.KUGEL_API_KEY) return json({ fehler: 'Server-Stimme ist nicht eingerichtet (KUGEL_API_KEY).', code: 'NICHT_EINGERICHTET' }, 501);
+      const { text, tempo } = await req.json().catch(() => ({}));
+      const t = String(text || '').trim().slice(0, 9000);
+      if (t.length < 2) return json({ fehler: 'Kein Text.' }, 400);
+      const r = await stimmeErzeugen(env, t, Number(tempo) || 1).catch(() => null);
+      if (!r) return json({ fehler: 'KugelAudio nicht erreichbar.', code: 'NETZ' }, 502);
+      if (!r.ok) {
+        const d = await r.json().catch(() => ({}));
+        const fehler = r.status === 402 ? 'Kein Guthaben bei KugelAudio.' : r.status === 401 || r.status === 403 ? 'KugelAudio lehnt den Schlüssel ab.' : r.status === 429 ? 'KugelAudio: zu viele Anfragen.' : (d.error || `KugelAudio-Fehler ${r.status}`);
+        return json({ fehler, code: d.error_code || String(r.status) }, 502);
+      }
+      const pcm = new Uint8Array(await r.arrayBuffer());
+      const rate = Number(r.headers.get('x-sample-rate')) || 24000;
+      return new Response(wav(pcm, rate), { headers: { 'Content-Type': 'audio/wav', 'Cache-Control': 'no-store', ...cors } });
+    }
+
+    if (url.pathname === '/api/status') return json({ ok: true, version: 7, stimme: !!env.KUGEL_API_KEY, claude: !!env.ANTHROPIC_API_KEY, abschreiben: !!(env.AI || env.STT_URL), whatsapp: waDa(env), unipile: !!(env.UNIPILE_KEY && env.UNIPILE_ACCOUNT_ID), twilio: !!(env.TWILIO_SID && env.TWILIO_TOKEN) });
 
     return json({ fehler: 'Unbekannter Pfad' }, 404);
   }
 };
+
+// KugelAudio: POST /v1/tts/generate liefert rohes PCM16 (mono, little endian); EU-Endpunkt, Schlüssel ohne „eu-“
+function stimmeErzeugen(env, text, tempo = 1) {
+  const basis = (env.KUGEL_URL || 'https://api.eu.elbic.com').replace(/\/$/, '');
+  const id = String(env.KUGEL_STIMME || '1704');
+  return fetch(basis + '/v1/tts/generate', { method: 'POST',
+    headers: { Authorization: 'Bearer ' + String(env.KUGEL_API_KEY).replace(/^eu-/, ''), 'Content-Type': 'application/json; charset=utf-8' },
+    body: JSON.stringify({ text, model_id: env.KUGEL_MODELL || 'kugel-3.5', voice_id: /^\d+$/.test(id) ? Number(id) : id, language: 'de', sample_rate: 24000, speed: Math.min(1.2, Math.max(0.8, tempo)) }) });
+}
+// PCM16 mono in eine abspielbare WAV-Datei packen
+export function wav(pcm, rate = 24000) {
+  const b = new ArrayBuffer(44 + pcm.length), v = new DataView(b), s = (o, t) => [...t].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  s(0, 'RIFF'); v.setUint32(4, 36 + pcm.length, true); s(8, 'WAVE'); s(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); s(36, 'data'); v.setUint32(40, pcm.length, true);
+  new Uint8Array(b, 44).set(pcm);
+  return b;
+}
 
 // Schreibt einen Eintrag, wenn er neuer ist als der vorhandene (letzte Änderung gewinnt).
 // Jede Schreibung bekommt eine fortlaufende Nummer st, damit Geräte lückenlos nachladen.

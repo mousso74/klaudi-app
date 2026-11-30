@@ -13,7 +13,7 @@ const { chromium, devices } = pw;
 let browser, W, A, APP;
 before(async () => {
   A = await attrappe();
-  W = await worker({ APP_PASSWORT: PASSWORT, ANTHROPIC_API_KEY: ANTHROPIC_KEY, ANTHROPIC_URL: A.url, STT_URL: A.url + '/stt', UNIPILE_DSN: A.url + '/v2', UNIPILE_KEY: 'unipile-key', UNIPILE_ACCOUNT_ID: 'acc_01test', APP_ORIGIN: 'https://mousso74.github.io' });
+  W = await worker({ APP_PASSWORT: PASSWORT, ANTHROPIC_API_KEY: ANTHROPIC_KEY, ANTHROPIC_URL: A.url, STT_URL: A.url + '/stt', UNIPILE_DSN: A.url + '/v2', UNIPILE_KEY: 'unipile-key', UNIPILE_ACCOUNT_ID: 'acc_01test', KUGEL_API_KEY: 'kugel-key', KUGEL_URL: A.url, APP_ORIGIN: 'https://mousso74.github.io' });
   APP = await appServer({ server: W.url });
   browser = await chromium.launch();
 });
@@ -84,6 +84,51 @@ test('Gesendete WhatsApp und Mails: Kontakt und Projekt aus dem Gespräch, kein 
   const verlauf = await p.textContent('[data-klapp="verlauf"]');
   assert.match(verlauf, /Du an Erika Elektro · WhatsApp/); assert.match(verlauf, /Schlitze vorher fräsen/); assert.match(verlauf, /Du an Erika Elektro · E-Mail/);
   assert.equal((verlauf.match(/Donnerstag ab 7 Uhr/g) || []).length, 1, 'nur einmal im Verlauf');
+  assert.deepEqual(fehler, []);
+  await ctx.close();
+});
+
+test('Vorlesen mit der Server-Stimme: beim ersten Start gewählt, Probe hören lädt WAV vom Server, ohne Guthaben liest die iPhone-Stimme', async () => {
+  const ctx = await browser.newContext({ ...devices['iPhone 14'], deviceScaleFactor: 1 });
+  const p = await ctx.newPage();
+  const fehler = []; p.on('pageerror', e => fehler.push(e.message));
+  await p.addInitScript(() => {
+    window.__gesagt = []; window.__gespielt = [];
+    window.SpeechSynthesisUtterance = class { constructor(t) { this.text = t; } };
+    const ss = { getVoices: () => [{ name: 'Anna', lang: 'de-DE', voiceURI: 'anna' }], speak: u => { window.__gesagt.push(u.text); setTimeout(() => u.onend?.(), 50); }, cancel() {}, addEventListener() {} };
+    Object.defineProperty(window, 'speechSynthesis', { value: ss, configurable: true });
+    const play = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function () { window.__gespielt.push(this.src.slice(0, 20)); setTimeout(() => this.dispatchEvent(new Event('ended')), 50); return Promise.resolve(); };
+  });
+  await p.goto(APP.url);
+  await p.locator('#a-pw').waitFor({ state: 'visible' });
+  await p.fill('#a-pw', PASSWORT); await p.click('#a-ok');
+  for (let i = 0; ; i++) {
+    if (await p.evaluate(async () => (await (await import('/js/db.js')).einstellungen()).stimme) === '__server') break;
+    assert.ok(i < 50, 'Server-Stimme wurde nach der Anmeldung nicht gewählt'); await p.waitForTimeout(200);
+  }
+  await p.evaluate(() => document.querySelector('#blatt').hidden || document.querySelector('#blatt [data-a="zu"]')?.click());
+  await p.click('#f-mehr'); await p.click('#blatt [data-m="einst"]');
+  await p.waitForFunction(() => document.querySelector('#e-stimme')?.value === '__server');
+  assert.match(await p.textContent('#e-stimme option[value="__server"]'), /Tanja \(klaudi-Stimme\)/);
+  const n = A.kugel.length;
+  await p.click('#e-probe');
+  await p.waitForFunction(() => window.__gespielt.some(s => s.startsWith('blob:')), null, { timeout: 8000 });
+  assert.equal(A.kugel.length, n + 1); assert.match(A.kugel.at(-1).body.text, /Erika Elektro/);
+  assert.deepEqual(await p.evaluate(() => window.__gesagt), [], 'iPhone-Stimme blieb still');
+  // kein Guthaben: ehrlicher Hinweis, iPhone-Stimme springt ein
+  A.kugelPleite = true;
+  await p.fill('#e-tempo', '1.1');
+  await p.click('#e-probe');
+  await p.waitForFunction(() => window.__gesagt.length === 1, null, { timeout: 8000 });
+  await p.waitForFunction(() => /Kein Guthaben bei KugelAudio\. Die iPhone-Stimme liest vor\./.test(document.querySelector('#toast').textContent));
+  A.kugelPleite = false;
+  // Gerätestimme gewählt: kein Serveraufruf
+  await p.selectOption('#e-stimme', '');
+  const m = A.kugel.length;
+  await p.click('#e-probe');
+  await p.waitForFunction(() => window.__gesagt.length === 2);
+  assert.equal(A.kugel.length, m);
   assert.deepEqual(fehler, []);
   await ctx.close();
 });

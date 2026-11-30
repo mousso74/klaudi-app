@@ -18,10 +18,18 @@ const freierPort = () => new Promise(ok => { const s = http.createServer(); s.li
 // Attrappe für api.anthropic.com und graph.facebook.com
 export async function attrappe() {
   const port = await freierPort();
-  const a = { port, url: `http://127.0.0.1:${port}`, claude: [], graph: [], stt: [], unipile: [], upHooks: [], twilio: [], twNummern: [], upUsers: {}, upChats: {}, sttText: 'Hallo, hier ist Berger, bitte zurückrufen.', claudeAntwort: null };
+  const a = { port, url: `http://127.0.0.1:${port}`, kugel: [], claude: [], graph: [], stt: [], unipile: [], upHooks: [], twilio: [], twNummern: [], upUsers: {}, upChats: {}, sttText: 'Hallo, hier ist Berger, bitte zurückrufen.', claudeAntwort: null };
   a.server = http.createServer(async (req, res) => {
     let body = ''; for await (const c of req) body += c;
     const send = (status, obj, typ = 'application/json') => { res.writeHead(status, { 'content-type': typ, 'request-id': 'req_test' }); res.end(typeof obj === 'string' || Buffer.isBuffer(obj) ? obj : JSON.stringify(obj)); };
+    if (req.url === '/v1/tts/generate') { // KugelAudio
+      const b = JSON.parse(body || '{}');
+      a.kugel.push({ headers: req.headers, body: b });
+      if (req.headers.authorization !== 'Bearer kugel-key') return send(401, { error: 'Invalid API key', error_code: 'UNAUTHORIZED', code: 401 });
+      if (a.kugelPleite) return send(402, { error: 'Insufficient credits', error_code: 'INSUFFICIENT_CREDITS', code: 402 });
+      res.writeHead(200, { 'content-type': 'audio/pcm', 'x-sample-rate': '24000', 'x-audio-format': 'pcm_s16le' });
+      return res.end(Buffer.alloc(4800)); // 0,1 s Stille
+    }
     if (req.url.startsWith('/v1/messages')) {
       const b = JSON.parse(body || '{}');
       a.claude.push({ url: req.url, headers: req.headers, body: b });
