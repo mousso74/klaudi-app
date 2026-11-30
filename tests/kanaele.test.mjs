@@ -102,6 +102,15 @@ test('Unipile v2: vom Handy gesendete Nachrichten kommen als ausgehend mit dem G
   assert.equal(o1.richtung, 'aus'); assert.equal(o1.tel, '+491705550000'); assert.equal(o1.von, 'Olga Ofen'); assert.equal(o1.text, 'Komme morgen um 8.'); assert.equal(o1.roh, true); assert.equal(o1.unipileChat, '491705550000@s.whatsapp.net');
   assert.equal(o2.richtung, 'aus'); assert.equal(o2.tel, '+491705550000'); assert.equal(o2.von, 'Olga Ofen');
   for (const x of ['up_g1', 'up_g2', 'up_g3']) assert.equal(await eingang(t, x), undefined, x);
+  // WhatsApp-Status: über status@broadcast oder einen Chat, der dorthin zeigt, nie gespeichert
+  await senden({ id: 's1', text: 'Mein Urlaub', chat_id: 'status@broadcast', sender_id: '491705550000@s.whatsapp.net' });
+  await senden({ id: 's2', text: 'Neues Foto', chat_id: 'x', sender_id: '491705550000@s.whatsapp.net', chat_provider_id: 'status@broadcast' });
+  // Status-Chat, aus dem vor dem Update schon etwas gespeichert wurde: wird beim ersten Erkennen wieder entfernt
+  await json('/api/sync', { token: t, body: { aenderungen: [{ s: 'eingang', id: 'up_altstatus', t: Date.now(), obj: { id: 'up_altstatus', richtung: 'ein', kanal: 'wa', text: 'Alter Status', unipileChat: 'chat_status' } }] } });
+  A.upChats['chat_status'] = { object: 'Chat', id: 'chat_status', type: 0, is_1to1: false, provider_id: 'status@broadcast', attendee_provider_id: '491705550000@s.whatsapp.net' };
+  await senden({ id: 's3', text: 'Story', chat_id: 'chat_status', sender_id: '491705550000@s.whatsapp.net' });
+  const t2 = await login();
+  for (const x of ['up_s1', 'up_s2', 'up_s3', 'up_altstatus']) assert.ok(!(await eingang(t2, x)), x);
   // Chat-Angaben werden gemerkt: kein zweites Nachschlagen
   const vorher = A.unipile.filter(x => x.url.endsWith('/chats/chat_gruppe')).length;
   await senden({ id: 'g4', text: 'Noch was', chat_id: 'chat_gruppe', sender_id: '491704440000@s.whatsapp.net' });

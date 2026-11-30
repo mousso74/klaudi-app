@@ -631,16 +631,23 @@ const istJid = id => /@(s\.whatsapp\.net|lid)$/.test(id || '');
 async function unipileChatInfo(env, acc, chatId) {
   if (!chatId) return {};
   if (/@g\.us$/.test(chatId)) return { gruppe: true };
+  if (/@broadcast$/.test(chatId)) return { status: true };
   if (istJid(chatId)) return { partner: chatId };
-  const schluessel = 'upchat:' + chatId;
+  const schluessel = 'upchat2:' + chatId;
   const gemerkt = await env.DB.prepare('SELECT v FROM meta WHERE k = ?').bind(schluessel).first();
   if (gemerkt) { try { const g = JSON.parse(gemerkt.v); if (Date.now() - g.t < 7 * TAG) return g; } catch {} }
   const r = await unipile(env, `/${encodeURIComponent(acc)}/chats/${encodeURIComponent(chatId)}`).catch(() => null);
   if (!r?.ok) return {};
   const c = await r.json().catch(() => ({}));
   const anbieter = String(c.attendee_provider_id || c.provider_id || '');
-  const info = { t: Date.now(), gruppe: c.type === 1 || c.type === 'group' || c.is_group === true || c.is_1to1 === false || /@g\.us$/.test(anbieter), partner: istJid(anbieter) ? anbieter : '' };
+  const info = { t: Date.now(), gruppe: c.type === 1 || c.type === 'group' || c.is_group === true || c.is_1to1 === false || /@g\.us$/.test(anbieter),
+    status: /@broadcast$/.test(anbieter) || /@broadcast$/.test(String(c.provider_id || '')) || c.type === 2 || c.type === 'broadcast' || c.type === 'channel', partner: istJid(anbieter) ? anbieter : '' };
   await merke(env, schluessel, JSON.stringify(info));
+  // Status oder Gruppe erst jetzt erkannt: was früher aus diesem Chat abgelegt wurde, wieder entfernen
+  if (info.gruppe || info.status) {
+    const { results = [] } = await env.DB.prepare('SELECT id FROM daten WHERE s = ? AND geloescht = 0 AND obj LIKE ?').bind('eingang', '%"unipileChat":' + JSON.stringify(chatId) + '%').all();
+    for (const z of results) await schreiben(env, { s: 'eingang', id: z.id, t: Date.now(), geloescht: true, obj: null }, 'server');
+  }
   return info;
 }
 export const unipileId = mid => 'up_' + String(mid).replace(/[^\w-]/g, '').slice(0, 80);
@@ -648,10 +655,11 @@ async function unipileAblegen(env, acc, m) {
   if (!m?.id || m.is_event || m.is_hidden) return;
   const id = unipileId(m.id);
   if (await env.DB.prepare('SELECT 1 FROM daten WHERE s = ? AND id = ?').bind('eingang', id).first()) return;
-  // WhatsApp-Gruppen gehören nicht zu klaudi
-  if (m.is_group === true || /@g\.us$/.test(String(m.chat_id || '')) || /@g\.us$/.test(String(m.sender_id || ''))) return;
+  // WhatsApp-Gruppen und Statusmeldungen (status@broadcast) gehören nicht zu klaudi
+  const ids = [m.chat_id, m.sender_id, m.chat_provider_id, m.provider_chat_id, m.chat?.provider_id, m.chat?.attendee_provider_id].map(x => String(x || ''));
+  if (m.is_group === true || m.is_status === true || ids.some(x => /@(g\.us|broadcast)$/.test(x))) return;
   const chat = await unipileChatInfo(env, acc, String(m.chat_id || ''));
-  if (chat.gruppe) return;
+  if (chat.gruppe || chat.status) return;
   // Vom Handy gesendet (is_sender): ausgehend, Kontakt ist der Gesprächspartner im Chat
   const aus = !!m.is_sender;
   const sid = aus ? String(chat.partner || '') : String(m.sender_id || m.sender?.id || '');

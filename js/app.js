@@ -7,7 +7,7 @@ import { demoDaten } from './demo.js';
 import { vormerken, allesVormerken, anmelden, abgleichen, nehmen, lokalBehalten } from './sync.js';
 import { SERVER } from './config.js';
 
-const APP_VERSION = '1.9.2';
+const APP_VERSION = '1.9.3';
 const $ = s => document.querySelector(s);
 // Vorlesen mit der in den Einstellungen gewählten Stimme und dem Tempo dieses Geräts
 const vorlesen = (text, opt = {}) => vorlesenRoh(text, { stimme: S.einst.stimme || '', tempo: S.einst.tempo || 1, ...opt });
@@ -46,6 +46,8 @@ async function laden() {
 }
 // Aufräumen: jeder Kontakt nur einmal pro Projekt; sicher doppelte Kontakte (gleiche Handynummer/persönliche Adresse) zusammenführen
 async function aufraeumen() {
+  // WhatsApp-Status und Gruppen, die vor 1.9.3 hereinkamen, wieder entfernen
+  for (const e of S.eingang.filter(x => /@(broadcast|g\.us)$/.test(x.unipileChat || ''))) await entfernen('eingang', e.id);
   for (const p of S.projekte) {
     const b = beteiligteEinmalig(p.beteiligte || []);
     if (b.length !== (p.beteiligte || []).length) await speichern('projekte', { ...p, beteiligte: b });
