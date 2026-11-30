@@ -1,0 +1,89 @@
+// End-to-End: selbst gesendete Nachrichten (WhatsApp vom Handy über Unipile, Gmail „Gesendet“) landen ohne Rückfrage im Verlauf.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import { createRequire } from 'node:module';
+import { worker, attrappe, appServer, PASSWORT, ANTHROPIC_KEY } from './umgebung.mjs';
+
+const require = createRequire(import.meta.url);
+let pw;
+try { pw = require('playwright'); } catch { pw = require(require.resolve('playwright', { paths: [process.env.NODE_PATH || '', '/usr/lib/node_modules', '/usr/local/lib/node_modules'] })); }
+const { chromium, devices } = pw;
+
+let browser, W, A, APP;
+before(async () => {
+  A = await attrappe();
+  W = await worker({ APP_PASSWORT: PASSWORT, ANTHROPIC_API_KEY: ANTHROPIC_KEY, ANTHROPIC_URL: A.url, STT_URL: A.url + '/stt', UNIPILE_DSN: A.url + '/v2', UNIPILE_KEY: 'unipile-key', UNIPILE_ACCOUNT_ID: 'acc_01test', APP_ORIGIN: 'https://mousso74.github.io' });
+  APP = await appServer({ server: W.url });
+  browser = await chromium.launch();
+});
+after(async () => { await browser?.close(); await APP?.stop(); await W?.stop(); await A?.stop(); });
+
+const api = async (pfad, token, body) => (await fetch(W.url + pfad, { method: body ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token }, body: body ? JSON.stringify(body) : undefined })).json();
+const signiert = (roh, geheim = 'whsec-test-geheim', t = Math.floor(Date.now() / 1000)) => `t=${t},v0=` + crypto.createHmac('sha256', geheim).update(`${t}.${roh}`).digest('hex');
+const vor = min => new Date(Date.now() - min * 60000).toISOString();
+
+test('Gesendete WhatsApp und Mails: Kontakt und Projekt aus dem Gespräch, kein Claude, keine Rückfrage, keine Doppelten, keine Gruppen', async () => {
+  const t = (await (await fetch(W.url + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ passwort: PASSWORT }) })).json()).token;
+  const jetzt = Date.now();
+  await api('/api/sync', t, { aenderungen: [
+    { s: 'kontakte', id: 'k_1', t: jetzt, obj: { id: 'k_1', name: 'Erika Elektro', firma: 'Elektro Test GmbH', rolle: 'Gewerk', tel: '0170 1234567', email: 'erika@example.com' } },
+    { s: 'projekte', id: 'p_a', t: jetzt, obj: { id: 'p_a', name: 'Testhaus Alpha', adresse: 'Musterweg 1', status: 'läuft', beteiligte: [{ kontaktId: 'k_1', rolle: 'Elektro' }] } },
+    { s: 'projekte', id: 'p_b', t: jetzt, obj: { id: 'p_b', name: 'Testhaus Beta', adresse: 'Musterweg 2', status: 'läuft', beteiligte: [{ kontaktId: 'k_1', rolle: 'Elektro' }] } },
+    { s: 'eingang', id: 'e_alt', t: jetzt, obj: { id: 'e_alt', richtung: 'ein', kanal: 'wa', kontaktId: 'k_1', projektId: 'p_b', tel: '+491701234567', text: 'Wann soll ich in Beta die Dosen setzen?', zeit: vor(20), status: 'erledigt', zuordnungBestaetigt: true, unipileChat: 'chat_erika' } },
+    // so legt klaudi einen Eintrag an, wenn über den WhatsApp-Link gesendet wurde
+    { s: 'eingang', id: 'e_link', t: jetzt, obj: { id: 'e_link', richtung: 'aus', kanal: 'wa', kontaktId: 'k_1', projektId: 'p_b', tel: '+491701234567', von: 'Erika Elektro', text: 'Donnerstag ab 7 Uhr.', zeit: vor(3), status: 'erledigt', bezug: 'e_alt', ausKlaudi: true } }
+  ] });
+  const r = await api('/api/unipile', t, {});
+  assert.equal(r.ok, true);
+  const hook = A.upHooks.at(-1), pfad = new URL(hook.url).pathname;
+  const wa = async m => { const roh = JSON.stringify({ id: 'evt', account_id: 'acc_01test', type: 'message.new', payload: { object: 'Message', timestamp: new Date().toISOString(), attachments: [], is_sender: true, sender_id: 'ich', ...m } });
+    assert.equal((await fetch(W.url + pfad, { method: 'POST', headers: { 'Content-Type': 'application/json', 'unipile-signature': signiert(roh, hook.secret) }, body: roh })).status, 200); };
+  A.upChats['chat_erika'] = { object: 'Chat', id: 'chat_erika', type: 0, is_1to1: true, attendee_provider_id: '491701234567@s.whatsapp.net' };
+  A.upChats['chat_neu'] = { object: 'Chat', id: 'chat_neu', type: 0, is_1to1: true, attendee_provider_id: '491709876543@s.whatsapp.net' };
+  A.upChats['chat_gruppe'] = { object: 'Chat', id: 'chat_gruppe', type: 1, is_1to1: false, name: 'Baustelle Alpha' };
+  await wa({ id: 'w1', text: 'Donnerstag ab 7 Uhr.', chat_id: 'chat_erika' });            // dieselbe Nachricht wie e_link → ersetzt sie
+  await wa({ id: 'w2', text: 'Und bitte die Schlitze vorher fräsen.', chat_id: 'chat_erika' }); // Gespräch → Beta
+  await wa({ id: 'w3', text: 'Grüße an alle', chat_id: 'chat_gruppe' });                    // Gruppe → nie
+  await wa({ id: 'w4', text: 'Ich melde mich morgen.', chat_id: 'chat_neu' });              // unbekannte Nummer
+  await wa({ id: 'w5', is_sender: false, sender_id: '491701234567@s.whatsapp.net', text: 'Gruppe eingehend', chat_id: 'chat_gruppe' });
+  // Gmail: Skript v3 schickt eine gesendete Mail an Erika
+  const { skript } = await api('/api/mailskript', t);
+  const ziel = skript.match(/const KLAUDI = '([^']+)'/)[1];
+  await fetch(ziel, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ v: 3, nachrichten: [
+    { id: 'm1', aus: true, von: 'Test Nutzer', email: 'ich@example.com', an: 'Erika Elektro <erika@example.com>', betreff: 'Dosen Beta', text: 'Hallo Erika, anbei der Plan für die Dosen.', zeit: new Date().toISOString(), anhaenge: [] }] }) });
+
+  const ctx = await browser.newContext({ ...devices['iPhone 14'], deviceScaleFactor: 1 });
+  const p = await ctx.newPage();
+  const fehler = []; p.on('pageerror', e => fehler.push(e.message));
+  p.on('console', m => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) fehler.push(m.text()); });
+  await p.goto(APP.url);
+  await p.locator('#a-pw').waitFor({ state: 'visible' });
+  const claudeVorher = A.claude.length;
+  await p.fill('#a-pw', PASSWORT); await p.click('#a-ok');
+  await p.getByText('Testhaus Beta').first().waitFor({ state: 'visible' });
+  const liste = () => p.evaluate(async () => (await import('/js/db.js')).db.alle('eingang'));
+  const t0 = Date.now();
+  while (!((await liste()).filter(e => e.richtung === 'aus' && !e.roh).length >= 4)) { if (Date.now() - t0 > 15000) throw new Error('Zeit abgelaufen: ' + JSON.stringify((await liste()).map(e => [e.id, e.roh, e.status]))); await p.waitForTimeout(250); }
+  await p.waitForTimeout(500);
+  const l = await liste(), id = x => l.find(e => e.id === x);
+  assert.equal(id('e_link'), undefined, 'Eintrag vom Link-Senden durch die echte Nachricht ersetzt');
+  assert.deepEqual([id('up_w1').kontaktId, id('up_w1').projektId, id('up_w1').bezug, id('up_w1').status], ['k_1', 'p_b', 'e_alt', 'erledigt']);
+  assert.deepEqual([id('up_w2').kontaktId, id('up_w2').projektId], ['k_1', 'p_b']);
+  assert.equal(id('up_w2').von, 'Erika Elektro');
+  assert.deepEqual([id('gm_m1').richtung, id('gm_m1').kontaktId, id('gm_m1').projektId], ['aus', 'k_1', 'p_b']);
+  assert.equal(id('up_w4').kontaktId, ''); assert.equal(id('up_w4').projektId, ''); assert.equal(id('up_w4').tel, '+491709876543');
+  for (const x of ['up_w3', 'up_w5']) assert.equal(id(x), undefined, x);
+  assert.equal(A.claude.length, claudeVorher, 'kein Claude-Aufruf für eigene Nachrichten');
+  // nichts davon wartet auf den Anwender
+  const start = await p.evaluate(() => document.querySelector('#inhalt').innerText);
+  assert.doesNotMatch(start, /Bitte kurz prüfen|Nicht zugeordnet/);
+  // im Verlauf des Projekts sichtbar
+  await p.click('[data-a="projekt"][data-id="p_b"]');
+  await p.click('[data-klapp="verlauf"] summary');
+  const verlauf = await p.textContent('[data-klapp="verlauf"]');
+  assert.match(verlauf, /Du an Erika Elektro · WhatsApp/); assert.match(verlauf, /Schlitze vorher fräsen/); assert.match(verlauf, /Du an Erika Elektro · E-Mail/);
+  assert.equal((verlauf.match(/Donnerstag ab 7 Uhr/g) || []).length, 1, 'nur einmal im Verlauf');
+  assert.deepEqual(fehler, []);
+  await ctx.close();
+});

@@ -40,7 +40,7 @@ test('Anmeldung: falsches Passwort, richtiges Passwort, geschützte Pfade', asyn
   x = await json('/api/login', { body: { passwort: PASSWORT, geraet: 'iPhone' } });
   assert.equal(x.status, 200); assert.equal(x.d.token.length, 64); assert.equal(x.d.claude, true); assert.equal(x.d.whatsapp, true);
   x = await json('/api/status', { token: x.d.token });
-  assert.equal(x.status, 200); assert.equal(x.d.version, 5); assert.equal(x.d.abschreiben, true);
+  assert.equal(x.status, 200); assert.equal(x.d.version, 6); assert.equal(x.d.abschreiben, true);
 });
 
 test('Anmeldung: Sperre nach 10 Fehlversuchen je IP', async () => {
@@ -270,6 +270,14 @@ test('Gmail-Eingang: Skript mit geheimem Link, Mails und Mailbox-Aufnahmen lande
   assert.equal(b.text, '[Mailbox] Hallo, hier ist Berger, bitte zurückrufen.');
   const u = ae.find(z => z.id === 'gm_18c0ghi').obj;
   assert.equal(u.tel, ''); assert.equal(u.von, 'Mailbox'); assert.equal(u.kanal, 'tel');
+  // selbst gesendet (Skript v3): ausgehend, Kontakt ist der erste Empfänger
+  assert.match(skript, /in:sent/); assert.match(skript, /const VERSION = 3/); assert.match(skript, /getAliases/); assert.match(skript, /isDraft/);
+  const gesendet = { id: '18c0aus', aus: true, von: 'Test Nutzer', email: 'ich@example.com', an: '"Erika Elektro" <Erika@Example.com>, buero@example.com', betreff: 'Re: Abnahme Elektro', text: 'Freitag 10 Uhr passt.', zeit: new Date().toISOString(), anhaenge: [] };
+  r = await fetch(W.url + pfad, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ v: 3, nachrichten: [gesendet] }) });
+  assert.equal((await r.json()).neu, 1);
+  const g = (await json('/api/sync?seit=' + stand, { token: t })).d.aenderungen.find(z => z.id === 'gm_18c0aus').obj;
+  assert.equal(g.richtung, 'aus'); assert.equal(g.kanal, 'mail'); assert.equal(g.email, 'erika@example.com'); assert.equal(g.von, 'Erika Elektro'); assert.equal(g.roh, true);
+  assert.equal(g.text, 'Betreff: Re: Abnahme Elektro\n\nFreitag 10 Uhr passt.');
   // falscher Schlüssel; neuer Link macht alten ungültig
   assert.equal((await fetch(W.url + '/eingang/mail/' + 'b'.repeat(48), { method: 'POST', body: '{}' })).status, 404);
   await json('/api/mailskript', { token: t, body: { neu: true } });

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ostern, feiertageBayern, feiertag, kw, kwFaelligkeit, wochentagFehler, kollisionen, vorlagePruefen, e164, regelZuordnung, zone, treffer, kalenderHilfe, kontaktDatenImText } from '../js/rechnen.js';
+import { ostern, feiertageBayern, feiertag, kw, kwFaelligkeit, wochentagFehler, kollisionen, vorlagePruefen, e164, regelZuordnung, zone, treffer, kalenderHilfe, kontaktDatenImText, ausgehendZuordnung } from '../js/rechnen.js';
 
 test('Ostern und Feiertage Bayern', () => {
   assert.equal(ostern(2026).toISOString().slice(0, 10), '2026-04-05');
@@ -202,4 +202,38 @@ test('Kontaktdaten aus der Nachricht: nur was beim Kontakt fehlt, keine Beträge
   assert.deepEqual(r.emails, ['max.muster@muster-bau.de']);
   assert.deepEqual(r.tels, ['+498912345678']);
   assert.deepEqual(kontaktDatenImText(['Danke, passt so.'], k), { emails: [], tels: [] });
+});
+
+test('Selbst gesendete Nachricht: Kontakt über Nummer/Adresse/Chat, Projekt über Gespräch, aus klaudi Gesendetes wird ersetzt', () => {
+  const projekte = [{ id: 'p1', name: 'Haus Alpha', adresse: 'Musterweg 1', status: 'läuft', beteiligte: [{ kontaktId: 'k1' }] },
+    { id: 'p2', name: 'Haus Beta', adresse: 'Musterweg 2', status: 'läuft', beteiligte: [{ kontaktId: 'k1' }, { kontaktId: 'k2' }] }];
+  const kontakte = [{ id: 'k1', name: 'Erika', tel: '0170 1234567', email: 'erika@example.com' }, { id: 'k2', name: 'Bernd', tel: '0171 1111111' }];
+  const jetzt = new Date('2026-11-30T18:00:00Z');
+  const vor = min => new Date(jetzt.getTime() - min * 60000).toISOString();
+  const aus = x => ({ id: 'up_x', richtung: 'aus', kanal: 'wa', zeit: jetzt.toISOString(), roh: true, text: 'Passt, komme morgen.', ...x });
+  // laufendes Gespräch: letzte Nachricht von Erika gehörte zu Beta
+  let eingang = [{ id: 'e1', richtung: 'ein', kanal: 'wa', kontaktId: 'k1', projektId: 'p2', zeit: vor(30), text: 'Fliesen Beta?' }];
+  assert.deepEqual(ausgehendZuordnung(aus({ tel: '+491701234567' }), { projekte, kontakte, eingang }), { kontaktId: 'k1', projektId: 'p2', doppelt: '', bezug: '' });
+  // Gespräch älter als 24 h zählt nicht; Erika hat zwei Projekte → kein Projekt
+  eingang = [{ ...eingang[0], zeit: vor(60 * 30) }];
+  assert.equal(ausgehendZuordnung(aus({ tel: '+491701234567' }), { projekte, kontakte, eingang }).projektId, '');
+  // Projekt im Text genannt gewinnt
+  assert.equal(ausgehendZuordnung(aus({ tel: '+491701234567', text: 'Zu Alpha: passt.' }), { projekte, kontakte, eingang }).projektId, 'p1');
+  // einziges Projekt des Kontakts
+  assert.equal(ausgehendZuordnung(aus({ tel: '+491711111111' }), { projekte, kontakte, eingang: [] }).projektId, 'p2');
+  // Mail: Kontakt über Adresse
+  assert.equal(ausgehendZuordnung(aus({ kanal: 'mail', email: 'erika@example.com', text: 'Betreff: Abnahme\n\nHallo' }), { projekte, kontakte, eingang: [] }).kontaktId, 'k1');
+  // unbekannte Nummer, aber früher im selben Chat zugeordnet
+  eingang = [{ id: 'e2', richtung: 'ein', kanal: 'wa', kontaktId: 'k2', projektId: 'p2', unipileChat: 'chat_9', zeit: vor(10), text: 'Hallo' }];
+  assert.deepEqual(ausgehendZuordnung(aus({ tel: '', unipileChat: 'chat_9' }), { projekte, kontakte, eingang }), { kontaktId: 'k2', projektId: 'p2', doppelt: '', bezug: '' });
+  // aus klaudi über den WhatsApp-Link gesendet: dieser Eintrag wird ersetzt, Projekt und Bezug bleiben
+  eingang = [{ id: 'e_k', richtung: 'aus', kanal: 'wa', kontaktId: 'k1', projektId: 'p1', zeit: vor(2), text: 'Passt,  komme morgen.', ausKlaudi: true, bezug: 'e0' }];
+  assert.deepEqual(ausgehendZuordnung(aus({ tel: '+491701234567' }), { projekte, kontakte, eingang }), { kontaktId: 'k1', projektId: 'p1', doppelt: 'e_k', bezug: 'e0' });
+  // Mail aus klaudi (mailto): Gmail liefert Betreff, Text und Signatur → trotzdem erkannt
+  eingang = [{ id: 'e_m', richtung: 'aus', kanal: 'mail', kontaktId: 'k1', projektId: 'p2', zeit: vor(20), text: 'Sehr geehrte Frau Erika,\nanbei der Plan.', ausKlaudi: true }];
+  assert.equal(ausgehendZuordnung(aus({ kanal: 'mail', email: 'erika@example.com', text: 'Betreff: Plan\n\nSehr geehrte Frau Erika,\r\nanbei der Plan.\n\nViele Grüße' }), { projekte, kontakte, eingang }).doppelt, 'e_m');
+  // anderer Text, anderer Kontakt oder zu alt: kein Ersetzen
+  assert.equal(ausgehendZuordnung(aus({ tel: '+491701234567', text: 'Etwas anderes' }), { projekte, kontakte, eingang: [{ ...eingang[0], kanal: 'wa', text: 'Passt' }] }).doppelt, '');
+  assert.equal(ausgehendZuordnung(aus({ tel: '+491711111111' }), { projekte, kontakte, eingang: [{ id: 'x', richtung: 'aus', kanal: 'wa', kontaktId: 'k1', zeit: vor(2), text: 'Passt, komme morgen.', ausKlaudi: true }] }).doppelt, '');
+  assert.equal(ausgehendZuordnung(aus({ tel: '+491701234567' }), { projekte, kontakte, eingang: [{ id: 'x', richtung: 'aus', kanal: 'wa', kontaktId: 'k1', zeit: vor(60 * 8), text: 'Passt, komme morgen.', ausKlaudi: true }] }).doppelt, '');
 });

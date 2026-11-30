@@ -58,8 +58,7 @@ test('Unipile v2: Webhook-Endpunkt wird angelegt, signierte Nachrichten mit Foto
   assert.equal((await senden(ereignis({ id: 'msg2', text: '', attachments: [{ object: 'Attachment', id: 'att_x', type: 'audio', voice_note: true, mimetype: 'audio/ogg', content: Buffer.from('OggS-test').toString('base64') }] }))).status, 200);
   // Absender nur mit @lid-ID: Nummer und Name werden nachgeschlagen
   assert.equal((await senden(ereignis({ id: 'msg5', sender_id: '12345@lid', chat_id: '12345@lid', text: 'Hallo' }))).status, 200);
-  // eigene Nachricht, fremdes Konto, anderes Ereignis, doppelte Zustellung: nichts Neues
-  await senden(ereignis({ id: 'msg3', is_sender: true }));
+  // fremdes Konto, anderes Ereignis, doppelte Zustellung: nichts Neues (eigene Nachrichten: eigener Test)
   await senden(ereignis({ id: 'msg4' }, { account_id: 'acc_fremd' }));
   await senden(ereignis({ id: 'msg6' }, { type: 'message.update' }));
   await senden(ereignis());
@@ -78,8 +77,42 @@ test('Unipile v2: Webhook-Endpunkt wird angelegt, signierte Nachrichten mit Foto
   const e5 = await eingang(t, 'up_msg5');
   assert.equal(e5.tel, '+491512345678'); assert.equal(e5.von, 'Lid Nutzer'); assert.equal(e5.unipileChat, '12345@lid');
   assert.equal(A.stt.length, n + 1);
-  for (const x of ['up_msg3', 'up_msg4', 'up_msg6', 'up_msg7', 'up_msg8']) assert.equal(await eingang(t, x), undefined, x);
+  for (const x of ['up_msg4', 'up_msg6', 'up_msg7', 'up_msg8']) assert.equal(await eingang(t, x), undefined, x);
   assert.ok(A.unipile.every(x => x.headers['x-api-key'] === 'unipile-key'));
+});
+
+test('Unipile v2: vom Handy gesendete Nachrichten kommen als ausgehend mit dem Gesprächspartner, Gruppen nie', async () => {
+  const t = await login();
+  if (!A.upHooks.length) await json('/api/unipile', { token: t, body: {} });
+  const pfad = new URL(A.upHooks[0].url).pathname;
+  const senden = async m => { const roh = JSON.stringify({ id: 'evt', account_id: 'acc_01test', type: 'message.new', payload: { object: 'Message', timestamp: new Date().toISOString(), is_sender: false, attachments: [], ...m } });
+    assert.equal((await fetch(W.url + pfad, { method: 'POST', headers: { 'Content-Type': 'application/json', 'unipile-signature': signiert(roh) }, body: roh })).status, 200); };
+  A.upUsers['491705550000@s.whatsapp.net'] = { object: 'UserProfile', id: '491705550000@s.whatsapp.net', display_name: '+49 170 5550000', specifics: { contact_name: 'Olga Ofen' } };
+  // 1:1-Chat mit Nummer als Chat-ID: Absender bin ich, Kontakt ist Olga
+  await senden({ id: 'o1', is_sender: true, text: 'Komme morgen um 8.', chat_id: '491705550000@s.whatsapp.net', sender_id: '491799999999@s.whatsapp.net' });
+  // Chat-ID von Unipile (keine Nummer): Gesprächspartner aus dem Chat
+  A.upChats['chat_olga'] = { object: 'Chat', id: 'chat_olga', type: 0, is_1to1: true, attendee_provider_id: '491705550000@s.whatsapp.net' };
+  await senden({ id: 'o2', is_sender: true, text: 'Und Fliesen bringe ich mit.', chat_id: 'chat_olga', sender_id: 'ich' });
+  // Gruppen: weder eingehend noch ausgehend
+  A.upChats['chat_gruppe'] = { object: 'Chat', id: 'chat_gruppe', type: 1, is_1to1: false, name: 'Baustelle', attendee_provider_id: '1203630@g.us' };
+  await senden({ id: 'g1', text: 'Gerüst kommt Montag', chat_id: 'chat_gruppe', sender_id: '491704440000@s.whatsapp.net' });
+  await senden({ id: 'g2', is_sender: true, text: 'Danke', chat_id: 'chat_gruppe', sender_id: 'ich' });
+  await senden({ id: 'g3', text: 'Hallo Gruppe', chat_id: '1203630@g.us', sender_id: '491704440000@s.whatsapp.net' });
+  const o1 = await eingang(t, 'up_o1'), o2 = await eingang(t, 'up_o2');
+  assert.equal(o1.richtung, 'aus'); assert.equal(o1.tel, '+491705550000'); assert.equal(o1.von, 'Olga Ofen'); assert.equal(o1.text, 'Komme morgen um 8.'); assert.equal(o1.roh, true); assert.equal(o1.unipileChat, '491705550000@s.whatsapp.net');
+  assert.equal(o2.richtung, 'aus'); assert.equal(o2.tel, '+491705550000'); assert.equal(o2.von, 'Olga Ofen');
+  for (const x of ['up_g1', 'up_g2', 'up_g3']) assert.equal(await eingang(t, x), undefined, x);
+  // Chat-Angaben werden gemerkt: kein zweites Nachschlagen
+  const vorher = A.unipile.filter(x => x.url.endsWith('/chats/chat_gruppe')).length;
+  await senden({ id: 'g4', text: 'Noch was', chat_id: 'chat_gruppe', sender_id: '491704440000@s.whatsapp.net' });
+  assert.equal(A.unipile.filter(x => x.url.endsWith('/chats/chat_gruppe')).length, vorher);
+  // über klaudi gesendet: Unipile meldet dieselbe Nachricht zurück, sie ist schon da (gleiche ID)
+  const r = await json('/api/senden', { token: t, body: { an: '+491705550000', text: 'Bis morgen', chat: 'chat_olga' } });
+  assert.equal(r.d.id, 'um1');
+  await json('/api/sync', { token: t, body: { aenderungen: [{ s: 'eingang', id: 'up_um1', t: Date.now(), obj: { id: 'up_um1', richtung: 'aus', kanal: 'wa', text: 'Bis morgen', ausKlaudi: true, status: 'erledigt' } }] } });
+  await senden({ id: 'um1', is_sender: true, text: 'Bis morgen', chat_id: 'chat_olga', sender_id: 'ich' });
+  const um = await eingang(await login(), 'up_um1');
+  assert.equal(um.ausKlaudi, true); assert.equal(um.roh, undefined);
 });
 
 test('Unipile v2: Absender-Name aus Adressbuch, Profil oder Chat, nur Nummer als Rückfall, gemerkt', async () => {
@@ -187,13 +220,15 @@ test('Verbindungen: Status je Anbindung, Trennen und wieder Verbinden (Kalender,
 
   // Gmail: Skript v2 meldet sich, altes Skript wird erkannt, nach dem Trennen 410 → Skript schaltet sich ab
   const { skript } = (await json('/api/mailskript', { token: t })).d;
-  assert.match(skript, /const VERSION = 2;/); assert.match(skript, /code === 404 \|\| code === 410/); assert.match(skript, /deleteTrigger/);
+  assert.match(skript, /const VERSION = 3;/); assert.match(skript, /code === 404 \|\| code === 410/); assert.match(skript, /deleteTrigger/);
   new Function(skript.replace(/^const /gm, 'var '));
   const ziel = skript.match(/const KLAUDI = '([^']+)'/)[1];
   const mail = b => fetch(ziel, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) });
   assert.equal((await mail({ v: 2, nachrichten: [] })).status, 200);
+  assert.equal((await status()).gmail.skriptAlt, true, 'Fassung 2 nimmt gesendete Mails nicht mit');
+  assert.equal((await mail({ v: 3, nachrichten: [] })).status, 200);
   v = await status();
-  assert.equal(v.gmail.an, true); assert.ok(v.gmail.zuletzt > Date.now() - 60000); assert.equal(v.gmail.skriptAlt, false);
+  assert.equal(v.gmail.an, true); assert.ok(v.gmail.zuletzt > Date.now() - 60000); assert.equal(v.gmail.skriptAlt, false); assert.equal(v.gmail.skriptVersion, 3);
   assert.equal((await mail({ nachrichten: [] })).status, 200);
   assert.equal((await status()).gmail.skriptAlt, true, 'Skript ohne Version gilt als alt');
   r = await json('/api/trennen', { token: t, body: { art: 'gmail' } });

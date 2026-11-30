@@ -351,7 +351,7 @@ export default {
       return json({ ok: true, ...(hinweis ? { hinweis } : {}), verbindungen: await verbindungen(env, url.origin) });
     }
 
-    if (url.pathname === '/api/status') return json({ ok: true, version: 5, claude: !!env.ANTHROPIC_API_KEY, abschreiben: !!(env.AI || env.STT_URL), whatsapp: waDa(env), unipile: !!(env.UNIPILE_KEY && env.UNIPILE_ACCOUNT_ID), twilio: !!(env.TWILIO_SID && env.TWILIO_TOKEN) });
+    if (url.pathname === '/api/status') return json({ ok: true, version: 6, claude: !!env.ANTHROPIC_API_KEY, abschreiben: !!(env.AI || env.STT_URL), whatsapp: waDa(env), unipile: !!(env.UNIPILE_KEY && env.UNIPILE_ACCOUNT_ID), twilio: !!(env.TWILIO_SID && env.TWILIO_TOKEN) });
 
     return json({ fehler: 'Unbekannter Pfad' }, 404);
   }
@@ -467,6 +467,15 @@ async function mailAblegen(env, n) {
   const audio = anh.find(a => /^audio\//.test(a.mime || '') || /\.(wav|mp3|m4a|ogg)$/i.test(a.name || ''));
   const bilder = anh.filter(a => /^image\/(jpeg|png|webp|heic)/.test(a.mime || '') && a.daten && a.daten.length < MAX_BILD * 1.4).slice(0, 4);
   const betreff = String(n.betreff || '').slice(0, 300), text = String(n.text || '').slice(0, 12000);
+  if (n.aus) {
+    // Selbst gesendet: Empfänger (erster in „An“) ist der Kontakt
+    const an = adressen(n.an)[0] || { name: '', email: '' };
+    const e = { id, richtung: 'aus', kanal: 'mail', von: (an.name || an.email).slice(0, 120), email: an.email.slice(0, 200), an: String(n.an || '').slice(0, 500), tel: '', kontaktId: '', projektId: '',
+      betreff, text: (betreff ? 'Betreff: ' + betreff + '\n\n' : '') + text, fotos: bilder.map(a => `data:${a.mime};base64,${a.daten}`), zeit: new Date(n.zeit || Date.now()).toISOString(), status: 'neu', roh: true };
+    if (n.cc) e.cc = String(n.cc).slice(0, 500);
+    await schreiben(env, { s: 'eingang', id, t: 1, geloescht: false, obj: e }, 'server');
+    return true;
+  }
   const e = { id, richtung: 'ein', kanal: 'mail', von: String(n.von || n.email || '').slice(0, 120), email: String(n.email || '').toLowerCase().slice(0, 200), tel: '', kontaktId: '', projektId: '',
     betreff, text: (betreff ? 'Betreff: ' + betreff + '\n\n' : '') + text, fotos: bilder.map(a => `data:${a.mime};base64,${a.daten}`), zeit: new Date(n.zeit || Date.now()).toISOString(), status: 'neu', roh: true };
   if (n.cc) e.cc = String(n.cc).slice(0, 500);
@@ -486,13 +495,22 @@ async function mailAblegen(env, n) {
   return true;
 }
 
+// „Name <a@b.de>, c@d.de“ → [{ name, email }]
+export function adressen(s) {
+  return String(s || '').split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/).map(t => t.trim()).filter(Boolean).map(t => {
+    const m = t.match(/^(.*?)<([^>]+)>$/);
+    const email = (m ? m[2] : t).trim().toLowerCase(), name = (m ? m[1] : '').replace(/"/g, '').trim();
+    return { name, email };
+  }).filter(a => /@/.test(a.email));
+}
+
 // Fertiges Google-Apps-Script: läuft in Armins eigenem Gmail, keine Google-App, keine Freigabe durch Google nötig
 export function mailSkript(ziel) {
-  return `// klaudi: neue Mails aus deinem Posteingang an klaudi schicken.
+  return `// klaudi: neue Mails aus deinem Posteingang und deine gesendeten Mails an klaudi schicken.
 // Einmal einrichten: Funktion „einrichten“ auswählen, Ausführen, Zugriff erlauben. Danach läuft es alle 5 Minuten.
 const KLAUDI = '${ziel}';
-const SUCHE = 'in:inbox -category:promotions -category:social -category:forums';
-const VERSION = 2;
+const SUCHE = '{in:inbox in:sent} -category:promotions -category:social -category:forums';
+const VERSION = 3;
 
 function einrichten() {
   ScriptApp.getProjectTriggers().forEach(t => ScriptApp.deleteTrigger(t));
@@ -505,16 +523,17 @@ function abholen() {
   const props = PropertiesService.getUserProperties();
   const seit = Number(props.getProperty('seit')) || Math.floor(Date.now() / 1000) - 3600;
   const jetzt = Math.floor(Date.now() / 1000);
-  const ich = Session.getActiveUser().getEmail().toLowerCase();
+  const ich = [Session.getActiveUser().getEmail()].concat(GmailApp.getAliases()).map(a => a.toLowerCase());
   const threads = GmailApp.search(SUCHE + ' after:' + (seit - 600), 0, 50);
   let gemeldet = false;
   for (const th of threads) for (const m of th.getMessages()) {
-    if (m.getDate().getTime() / 1000 < seit - 600) continue;
+    if (m.getDate().getTime() / 1000 < seit - 600 || m.isDraft()) continue;
     const von = m.getFrom(), email = ((von.match(/<([^>]+)>/) || [])[1] || von).trim().toLowerCase();
-    if (email === ich) continue;
+    const aus = ich.indexOf(email) >= 0; // selbst gesendet
     const anhaenge = m.getAttachments({ includeInlineImages: false }).filter(a => a.getSize() < 8 * 1024 * 1024).slice(0, 5)
       .map(a => ({ name: a.getName(), mime: a.getContentType(), daten: Utilities.base64Encode(a.getBytes()) }));
     const n = { id: m.getId(), von: von.replace(/<[^>]+>/, '').replace(/"/g, '').trim(), email, cc: m.getCc(), betreff: m.getSubject(), text: m.getPlainBody().slice(0, 12000), zeit: m.getDate().toISOString(), anhaenge };
+    if (aus) { n.aus = true; n.an = m.getTo(); }
     if (!senden([n])) return;
     gemeldet = true;
   }
@@ -556,7 +575,7 @@ async function verbindungen(env, origin) {
   const nummern = twilioDa && !m.twilio_aus ? await twilioNummern(env, origin) : null;
   return {
     kalender: { an: !!m.kal, zuletzt: zahl(m.kal_zuletzt) },
-    gmail: { an: !!m.mail, zuletzt: mz?.t || null, skriptAlt: !!(m.mail && mz && mz.v < 2) },
+    gmail: { an: !!m.mail, zuletzt: mz?.t || null, skriptAlt: !!(m.mail && mz && mz.v < 3), skriptVersion: mz?.v || null },
     unipile: { eingerichtet: !!(env.UNIPILE_KEY && env.UNIPILE_ACCOUNT_ID), an: !!(env.UNIPILE_KEY && env.UNIPILE_ACCOUNT_ID && (m.unipile_an || m.unipile_secret)), zuletzt: zahl(m.unipile_zuletzt) },
     twilio: { eingerichtet: twilioDa, an: twilioDa && !m.twilio_aus, zuletzt: zahl(m.twilio_zuletzt), nummern: nummern && nummern.map(({ nummer, klaudi }) => ({ nummer, klaudi })) },
   };
@@ -607,13 +626,37 @@ async function unipileAbsender(env, acc, sid, m = {}) {
   if (sid && (tel || name)) await merke(env, schluessel, JSON.stringify({ t: Date.now(), tel, name }));
   return { tel, name };
 }
+// Chat-Angaben (Gruppe? Gesprächspartner?), 7 Tage gemerkt. Nur nötig, wenn die Chat-ID keine WhatsApp-Nummer ist.
+const istJid = id => /@(s\.whatsapp\.net|lid)$/.test(id || '');
+async function unipileChatInfo(env, acc, chatId) {
+  if (!chatId) return {};
+  if (/@g\.us$/.test(chatId)) return { gruppe: true };
+  if (istJid(chatId)) return { partner: chatId };
+  const schluessel = 'upchat:' + chatId;
+  const gemerkt = await env.DB.prepare('SELECT v FROM meta WHERE k = ?').bind(schluessel).first();
+  if (gemerkt) { try { const g = JSON.parse(gemerkt.v); if (Date.now() - g.t < 7 * TAG) return g; } catch {} }
+  const r = await unipile(env, `/${encodeURIComponent(acc)}/chats/${encodeURIComponent(chatId)}`).catch(() => null);
+  if (!r?.ok) return {};
+  const c = await r.json().catch(() => ({}));
+  const anbieter = String(c.attendee_provider_id || c.provider_id || '');
+  const info = { t: Date.now(), gruppe: c.type === 1 || c.type === 'group' || c.is_group === true || c.is_1to1 === false || /@g\.us$/.test(anbieter), partner: istJid(anbieter) ? anbieter : '' };
+  await merke(env, schluessel, JSON.stringify(info));
+  return info;
+}
+export const unipileId = mid => 'up_' + String(mid).replace(/[^\w-]/g, '').slice(0, 80);
 async function unipileAblegen(env, acc, m) {
-  if (!m?.id || m.is_sender || m.is_event || m.is_hidden) return; // eigene (vom Handy gesendete) Nachrichten nicht als Eingang
-  const id = 'up_' + String(m.id).replace(/[^\w-]/g, '').slice(0, 80);
+  if (!m?.id || m.is_event || m.is_hidden) return;
+  const id = unipileId(m.id);
   if (await env.DB.prepare('SELECT 1 FROM daten WHERE s = ? AND id = ?').bind('eingang', id).first()) return;
-  const sid = String(m.sender_id || m.sender?.id || '');
-  const { tel, name } = await unipileAbsender(env, acc, sid, m);
-  const e = { id, richtung: 'ein', kanal: 'wa', von: String(name || tel || 'WhatsApp').slice(0, 120), waName: String(name || '').slice(0, 120), tel, kontaktId: '', projektId: '', text: String(m.text || ''), fotos: [],
+  // WhatsApp-Gruppen gehören nicht zu klaudi
+  if (m.is_group === true || /@g\.us$/.test(String(m.chat_id || '')) || /@g\.us$/.test(String(m.sender_id || ''))) return;
+  const chat = await unipileChatInfo(env, acc, String(m.chat_id || ''));
+  if (chat.gruppe) return;
+  // Vom Handy gesendet (is_sender): ausgehend, Kontakt ist der Gesprächspartner im Chat
+  const aus = !!m.is_sender;
+  const sid = aus ? String(chat.partner || '') : String(m.sender_id || m.sender?.id || '');
+  const { tel, name } = aus ? (sid ? await unipileAbsender(env, acc, sid, { chat_id: m.chat_id }) : { tel: '', name: '' }) : await unipileAbsender(env, acc, sid, m);
+  const e = { id, richtung: aus ? 'aus' : 'ein', kanal: 'wa', von: String(name || tel || 'WhatsApp').slice(0, 120), waName: String(name || '').slice(0, 120), tel, kontaktId: '', projektId: '', text: String(m.text || ''), fotos: [],
     zeit: new Date(m.timestamp || Date.now()).toISOString(), status: 'neu', roh: true, unipileChat: m.chat_id || '' };
   for (const a of (m.attachments || []).slice(0, 5)) {
     if (a.is_unavailable || !a.id) continue;

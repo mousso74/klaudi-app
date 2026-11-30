@@ -184,7 +184,7 @@ test('Zwei iPhones: Anmeldung, Startpaket, Sync, Löschen, WhatsApp, Claude übe
   await sichtbar(a.p, '#verb .verb[data-art="kalender"] .verb-stand.an');
   assert.match(await a.p.textContent('#verb .verb[data-art="kalender"]'), /Zuletzt vom iPhone abgerufen/);
   const gm = await a.p.textContent('#verb .verb[data-art="gmail"]');
-  assert.match(gm, /Verbunden/); assert.match(gm, /zuletzt gemeldet/); assert.match(gm, /ältere Fassung/, 'Mail ohne Skriptversion → Hinweis');
+  assert.match(gm, /Verbunden/); assert.match(gm, /zuletzt gemeldet/); assert.match(gm, /neue Fassung des Skripts/, 'Mail ohne Skriptversion → Hinweis');
   assert.match(await a.p.textContent('#verb .verb[data-art="unipile"]'), /Auf dem Server nicht eingerichtet/);
   assert.match(await a.p.textContent('#verb .verb[data-art="twilio"]'), /Auf dem Server nicht eingerichtet/);
   assert.equal(await a.p.locator('#verb .verb[data-art="unipile"] button').count(), 0);

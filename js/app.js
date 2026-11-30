@@ -1,13 +1,13 @@
 import { db, einstellungen, einstellungenSpeichern, neueId, exportieren, importieren } from './db.js';
 import { ordnen, ueberarbeiten, sprechen, schluesselTesten, fehlerText, standFortschreiben, STANDARD_MODELL, STANDARD_STIL } from './ki.js';
-import { regelZuordnung, zone, treffer, e164, kollisionen, kontaktVorschlaege, gleicheNummer, nummernVon, adressenVon, hatNummer, hatAdresse, doppelteFinden, zielVonPaar, kontakteVereinen, kurznamen, kurznamenVorschlag, beteiligteEinmalig, kontaktDatenImText } from './rechnen.js';
+import { regelZuordnung, ausgehendZuordnung, zone, treffer, e164, kollisionen, kontaktVorschlaege, gleicheNummer, nummernVon, adressenVon, hatNummer, hatAdresse, doppelteFinden, zielVonPaar, kontakteVereinen, kurznamen, kurznamenVorschlag, beteiligteEinmalig, kontaktDatenImText } from './rechnen.js';
 import { standVeraltet, zaehltFuerStand, STAND_THEMEN } from './stand.js';
 import { esc, KANAELE, ROLLEN, kuerzel, zeitKurz, isoTag, langDatum, wt, terminStart, sendeLink, bildVerkleinern, ics, dateiTeilenOderLaden, spracheStarten, vorlesen as vorlesenRoh, vorlesenStopp, liestVor, deutscheStimmen, stimmenLaden } from './hilfen.js';
 import { demoDaten } from './demo.js';
 import { vormerken, allesVormerken, anmelden, abgleichen, nehmen, lokalBehalten } from './sync.js';
 import { SERVER } from './config.js';
 
-const APP_VERSION = '1.9.1';
+const APP_VERSION = '1.9.2';
 const $ = s => document.querySelector(s);
 // Vorlesen mit der in den Einstellungen gewählten Stimme und dem Tempo dieses Geräts
 const vorlesen = (text, opt = {}) => vorlesenRoh(text, { stimme: S.einst.stimme || '', tempo: S.einst.tempo || 1, ...opt });
@@ -668,7 +668,8 @@ async function zuordnungAnwenden(e, { ausBlatt = true, bestaetigt = true } = {})
     if (e.email && !hatAdresse(kk, e.email)) { if (!neu.email) neu.email = e.email; else neu.emails = [...(neu.emails || []), e.email]; }
     await speichern('kontakte', neu);
   }
-  if (kk && e.tel) for (const x of S.eingang) if (x !== e && !x.kontaktId && x.richtung !== 'aus' && gleicheNummer(x.tel, e.tel)) { x.kontaktId = kk.id; await speichern('eingang', x); }
+  if (kk && e.tel) for (const x of S.eingang) if (x !== e && !x.kontaktId && gleicheNummer(x.tel, e.tel)) { x.kontaktId = kk.id; await speichern('eingang', x); }
+  if (kk && e.email) for (const x of S.eingang) if (x !== e && !x.kontaktId && x.richtung === 'aus' && x.email && x.email.toLowerCase() === e.email.toLowerCase()) { x.kontaktId = kk.id; await speichern('eingang', x); }
   if (pid === '__frei') {
     const p = await speichern('projekte', { id: neueId('p'), name: freiName, adresse: '', status: 'läuft', beteiligte: [], vermerke: [], erstellt: new Date().toISOString() });
     pid = p.id;
@@ -680,6 +681,14 @@ async function zuordnungAnwenden(e, { ausBlatt = true, bestaetigt = true } = {})
   }
   if (pid && pid !== e.projektId) e.zugeordnet = new Date().toISOString();
   e.projektId = pid; e.kontaktId = kid;
+  // Eigene Antworten im selben Gespräch (bis 24 h danach), die noch ohne Projekt sind, gehören dazu
+  if (pid && kid && e.richtung !== 'aus') {
+    const t0 = new Date(e.zeit).getTime();
+    for (const x of S.eingang) {
+      const d = new Date(x.zeit).getTime() - t0;
+      if (x !== e && x.richtung === 'aus' && x.kontaktId === kid && !x.projektId && d >= 0 && d < 24 * 3600e3) { x.projektId = pid; x.zugeordnet = new Date().toISOString(); await speichern('eingang', x); }
+    }
+  }
   if (bestaetigt && pid) e.zuordnungBestaetigt = true; // gilt ab der nächsten Nachricht (aisisto: Entscheidungen merken)
   // Absender automatisch als Beteiligten ins Projekt
   const p = projekt(pid);
@@ -755,9 +764,10 @@ async function entwurfSenden(e, i) {
   await zuordnungAnwenden(e, { ausBlatt: true });
   if (!k?.id && i === 0 && kontakt(e.kontaktId)) k = kontakt(e.kontaktId); // eben angelegt
   // Stufe 2: direkt über die WhatsApp Business API senden
+  let gesendet = null;
   if (direkt) {
     try {
-      await worker('/api/senden', { method: 'POST', body: JSON.stringify({ an: k.tel, text: x.text, chat: e.unipileChat && e.tel && e164(e.tel) === e164(k.tel) ? e.unipileChat : '' }) });
+      gesendet = await worker('/api/senden', { method: 'POST', body: JSON.stringify({ an: k.tel, text: x.text, chat: e.unipileChat && e.tel && e164(e.tel) === e164(k.tel) ? e.unipileChat : '' }) });
       toast('Gesendet.');
     } catch (err) {
       toast('Direktversand fehlgeschlagen: ' + err.message, 5000);
@@ -767,7 +777,10 @@ async function entwurfSenden(e, i) {
   x.gesendet = new Date().toISOString();
   await speichern('eingang', e);
   if (x.kanal !== 'tel') {
-    await speichern('eingang', { id: neueId('e'), richtung: 'aus', kanal: x.kanal, kontaktId: k?.id || '', von: x.empfaenger, projektId: e.projektId, text: x.text, zeit: new Date().toISOString(), status: 'erledigt', bezug: e.id });
+    // Kommt dieselbe Nachricht später über Unipile oder Gmail zurück, ersetzt sie diesen Eintrag (ausKlaudi), statt doppelt zu erscheinen
+    const upId = gesendet?.id && gesendet.chat !== undefined ? 'up_' + String(gesendet.id).replace(/[^\w-]/g, '').slice(0, 80) : '';
+    await speichern('eingang', { id: upId || neueId('e'), richtung: 'aus', kanal: x.kanal, kontaktId: k?.id || '', von: x.empfaenger, tel: k?.tel || '', email: x.kanal === 'mail' ? (k?.email || '') : '',
+      projektId: e.projektId, text: x.text, zeit: new Date().toISOString(), status: 'erledigt', bezug: e.id, ausKlaudi: true, ...(gesendet?.chat ? { unipileChat: gesendet.chat } : {}) });
   }
   // Wenn alle Entwürfe raus sind: Vorgang komplett übernehmen
   if (e.vorlage.entwuerfe.every(y => y.gesendet)) await allesUebernehmen(e);
@@ -1313,6 +1326,7 @@ async function synchronisieren(laut = false) {
       if (r.empfangen) await aufraeumen().catch(() => {});
       if (r.empfangen && $('#blatt').hidden) render(); else if (r.empfangen) { zeichneZahl(); }
       if (laut) toast(r.empfangen || r.hochgeladen ? `Abgeglichen (${r.hochgeladen} hoch, ${r.empfangen} runter).` : 'Alles aktuell.');
+      await ausgehendeEinordnen().catch(() => {});
       if (kiBereit()) neueNachrichtenEinordnen().catch(() => {});
     } catch (err) {
       if (err.abgemeldet) { S.einst = await einstellungenSpeichern({ ...S.einst, token: '' }); anmeldeBlatt(); }
@@ -1332,7 +1346,7 @@ async function worker(pfad, opt = {}) {
 }
 const fremdGenommen = new Set();
 async function neueNachrichtenEinordnen() {
-  const neu = S.eingang.filter(e => e.roh && e.status === 'neu' && !S.laeuft.has(e.id) && !fremdGenommen.has(e.id));
+  const neu = S.eingang.filter(e => e.roh && e.richtung !== 'aus' && e.status === 'neu' && !S.laeuft.has(e.id) && !fremdGenommen.has(e.id));
   if (!neu.length) return;
   let meine = 0;
   for (const e of neu) {
@@ -1346,6 +1360,24 @@ async function neueNachrichtenEinordnen() {
   if (meine) toast(`${meine} neue Nachricht${meine > 1 ? 'en' : ''}.`);
 }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') synchronisieren(); });
+
+// Selbst gesendete Nachrichten (vom Handy über WhatsApp, aus Gmail „Gesendet“): ohne Claude und ohne Rückfrage in den Verlauf.
+// Kontakt über Nummer/Adresse, Projekt über das laufende Gespräch; was aus klaudi gesendet wurde, wird nicht doppelt geführt.
+async function ausgehendeEinordnen() {
+  const liste = S.eingang.filter(e => e.roh && e.richtung === 'aus').sort((a, b) => a.zeit.localeCompare(b.zeit));
+  for (const e of liste) {
+    if (gesperrt(e)) { await entfernen('eingang', e.id); continue; }
+    const r = ausgehendZuordnung(e, daten());
+    if (r.doppelt) { const p = S.eingang.find(x => x.id === r.doppelt); if (p) await entfernen('eingang', p.id); }
+    e.kontaktId = r.kontaktId; e.projektId = r.projektId;
+    if (r.bezug) e.bezug = r.bezug;
+    if (kontakt(e.kontaktId)) e.von = kontakt(e.kontaktId).name;
+    if (e.projektId) e.zugeordnet = new Date().toISOString();
+    e.roh = false; e.status = 'erledigt'; e.gelesen = true;
+    await speichern('eingang', e);
+  }
+  if (liste.length && $('#blatt').hidden) render();
+}
 
 // Nicht speichern: einmal fragen, ob nur diese Nachricht oder alles von diesem Absender
 function nichtSpeichern(e) {
@@ -1422,7 +1454,7 @@ function verbZeichnen() {
     k.an ? kn('kal-abo', 'Abo-Link') + kn('verb-trennen', 'Trennen', 'kalender') : kn('kal-abo', 'Verbinden'));
   h += zeile('gmail', g.an, g.an ? (g.zuletzt ? `Skript hat sich zuletzt gemeldet: ${wann(g.zuletzt)}.` : 'Das Skript hat sich noch nicht gemeldet.') : VERB.gmail.zweck,
     g.an ? kn('gmail', 'Skript') + kn('verb-trennen', 'Trennen', 'gmail') : kn('gmail', 'Verbinden'),
-    g.skriptAlt ? 'Dein Skript ist eine ältere Fassung, die sich beim Trennen nicht selbst abschaltet. Bitte über „Skript“ einmal neu einfügen.' : '');
+    g.skriptAlt ? 'Es gibt eine neue Fassung des Skripts: Sie nimmt auch deine gesendeten Mails mit. Bitte über „Skript“ einmal neu einfügen und „einrichten“ ausführen.' : '');
   h += zeile('unipile', u.an, !u.eingerichtet ? 'Auf dem Server nicht eingerichtet (UNIPILE_KEY, UNIPILE_ACCOUNT_ID).' : u.an ? (u.zuletzt ? `Letzte Nachricht über Unipile: ${wann(u.zuletzt)}.` : 'Noch keine Nachricht über Unipile.') : VERB.unipile.zweck,
     !u.eingerichtet ? '' : u.an ? kn('verb-trennen', 'Trennen', 'unipile') : kn('unipile', 'Verbinden'));
   const nr = tw.nummern, unsere = (nr || []).filter(n => n.klaudi).map(n => n.nummer);
@@ -1458,7 +1490,7 @@ async function gmailVerbinden() {
     const { skript } = await worker('/api/mailskript');
     blatt(kopfBlatt('Gmail verbinden') + `<p>So kommen neue Mails von selbst in klaudi. Am besten am Computer, dauert etwa zwei Minuten:</p>
       <p>1. Unten „Skript kopieren“ tippen.<br>2. <a href="https://script.google.com/home/projects/create" target="_blank" rel="noopener">script.google.com</a> öffnen (mit deinem Gmail-Konto), neues Projekt, alles im Editor ersetzen durch das Skript, speichern.<br>3. Oben die Funktion „einrichten“ wählen und „Ausführen“ tippen. Google fragt nach Zugriff auf Gmail: „Erweitert“ und „Zu klaudi wechseln (unsicher)“ wählen, dann „Zulassen“. Das Skript gehört dir, Google hat es nur nicht geprüft.</p>
-      <p>Danach schaut es alle 5 Minuten nach neuen Mails. Werbung und soziale Netzwerke bleiben draußen.</p>
+      <p>Danach schaut es alle 5 Minuten nach neuen und gesendeten Mails. Werbung und soziale Netzwerke bleiben draußen.</p>
       <textarea id="gm-skript" class="entwurf" readonly style="min-height:140px;font-size:.75em">${esc(skript)}</textarea>
       <div class="knoepfe"><button class="knopf ja" id="gm-kopieren">Skript kopieren</button></div>
       <p class="hinweis">Der Link im Skript ist geheim. Wer ihn kennt, kann dir Nachrichten in klaudi legen, aber nichts lesen.</p>`);

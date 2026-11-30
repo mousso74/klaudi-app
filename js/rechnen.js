@@ -277,3 +277,35 @@ export function kontaktVorschlaege(e, kontakte, q = '', max = 6) {
   const passt = such ? liste.filter(x => treffer(such, [x.k.name, x.k.firma, x.k.tel, x.k.email, x.k.gewerk, x.k.rolle])) : liste.filter(x => x.p > 0);
   return passt.sort((a, b) => b.p - a.p || a.k.name.localeCompare(b.k.name, 'de')).slice(0, max).map(({ k, p, grund }) => ({ kontakt: k, punkte: p, grund }));
 }
+
+// Selbst gesendete Nachricht (WhatsApp vom Handy, Gmail „Gesendet“): feste Regeln, kein Modell, keine Rückfrage.
+// Kontakt: Nummer oder Adresse, sonst wie frühere Nachrichten im selben WhatsApp-Chat. Projekt: ausdrücklich genannt →
+// laufendes Gespräch (letzte Nachricht mit dem Kontakt binnen 24 h davor) → einziges aktives Projekt des Kontakts → keins.
+// doppelt: Eintrag, den klaudi beim Senden selbst angelegt hat (gleicher Kanal und Text, binnen 6 h) und der jetzt ersetzt wird.
+const textNorm = s => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
+export function ausgehendZuordnung(e, { projekte, kontakte, eingang = [] }) {
+  const zeit = new Date(e.zeit || Date.now()).getTime();
+  const nah = (x, h) => Math.abs(new Date(x.zeit).getTime() - zeit) < h * 3600e3;
+  const r = { kontaktId: e.kontaktId || '', projektId: e.projektId || '', doppelt: '', bezug: '' };
+  if (!r.kontaktId) {
+    const k = (e.tel && kontakte.find(k => hatNummer(k, e.tel))) || (e.email && kontakte.find(k => hatAdresse(k, e.email)));
+    if (k) r.kontaktId = k.id;
+    else if (e.unipileChat) r.kontaktId = eingang.filter(x => x.id !== e.id && x.unipileChat === e.unipileChat && x.kontaktId).sort((a, b) => b.zeit.localeCompare(a.zeit))[0]?.kontaktId || '';
+  }
+  const t = textNorm(e.text);
+  const eigen = eingang.find(x => x.id !== e.id && x.ausKlaudi && x.richtung === 'aus' && x.kanal === e.kanal && nah(x, 6) && textNorm(x.text).length >= 2
+    && (!r.kontaktId || !x.kontaktId || x.kontaktId === r.kontaktId) && t.includes(textNorm(x.text).slice(0, 120)));
+  if (eigen) { r.doppelt = eigen.id; r.kontaktId ||= eigen.kontaktId || ''; r.projektId ||= eigen.projektId || ''; r.bezug = eigen.bezug || ''; }
+  if (!r.projektId) {
+    const aktiv = projekte.filter(istAktiv);
+    const genannt = projekteImText(e.text, aktiv);
+    const gespraech = eingang.filter(x => x.id !== e.id && x.projektId && projekte.some(p => p.id === x.projektId)
+      && ((r.kontaktId && x.kontaktId === r.kontaktId) || (e.unipileChat && x.unipileChat === e.unipileChat))
+      && new Date(x.zeit).getTime() <= zeit && nah(x, 24)).sort((a, b) => b.zeit.localeCompare(a.zeit))[0];
+    const eigene = r.kontaktId ? kontaktProjekte(r.kontaktId, projekte) : [];
+    if (genannt.length === 1) r.projektId = genannt[0].id;
+    else if (gespraech) r.projektId = gespraech.projektId;
+    else if (eigene.length === 1) r.projektId = eigene[0].id;
+  }
+  return r;
+}
