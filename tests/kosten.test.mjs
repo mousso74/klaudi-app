@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { kostenRechnen, kostenCsv, kostenEinstellungen, claudePreis, euro, STANDARD } from '../js/kosten.js';
+import { kostenRechnen, kostenCsv, kostenEinstellungen, claudePreis, kiPreis, euro, STANDARD } from '../js/kosten.js';
 
 const fast = (a, b, msg) => assert.ok(Math.abs(a - b) < 1e-9, `${msg || ''} ${a} ≠ ${b}`);
 
@@ -82,4 +82,32 @@ test('Datei (CSV) und Euro-Format', () => {
   assert.equal(euro(12.5).replace(/\s/g, ' '), '12,50 €');
   assert.equal(euro(0.004).replace(/\s/g, ' '), '< 0,01 €');
   assert.equal(euro(0).replace(/\s/g, ' '), '0,00 €');
+});
+
+test('ChatGPT und Kimi: eigene Dienste, Listenpreis als „ca.“, Cache, unbekannte Modelle teuer geschätzt', () => {
+  assert.deepEqual(kiPreis('openai', 'gpt-6.2-sol'), { ein: 2, aus: 10, cs: 2, cl: 0.1, bekannt: true, listenpreis: true });
+  assert.equal(kiPreis('openai', 'gpt-6.2-sol-2026-11-01').bekannt, true, 'Datums-Variante');
+  assert.equal(kiPreis('openai', 'gpt-6').bekannt, false);
+  assert.equal(kiPreis('openai', 'gpt-99').ein, 8, 'unbekannt → wie Astra');
+  assert.equal(kiPreis('kimi', 'kimi-k2.6').aus, 4);
+  assert.equal(kiPreis('claude', 'claude-haiku-5-5').ein, 0.1, 'Claude über dieselbe Funktion');
+  const r = kostenRechnen({ verbrauch: [
+    { dienst: 'openai', art: 'gpt-6.2-sol:ein', menge: 1e6, n: 10 },
+    { dienst: 'openai', art: 'gpt-6.2-sol:aus', menge: 1e5, n: 0 },
+    { dienst: 'openai', art: 'gpt-6.2-sol:cl', menge: 1e6, n: 0 },
+    { dienst: 'kimi', art: 'kimi-k3:ein', menge: 1e6, n: 2 },
+    { dienst: 'kimi', art: 'kimi-k3:aus', menge: 1e6, n: 0 },
+    { dienst: 'kimi', art: 'kimi-k9:ein', menge: 1e6, n: 1 },
+  ], dienste: { claude: true, openai: true, kimi: true } }, {});
+  const o = r.dienste.find(d => d.id === 'openai'), k = r.dienste.find(d => d.id === 'kimi');
+  assert.equal(o.name, 'ChatGPT (OpenAI)'); assert.equal(k.name, 'Kimi (Moonshot)');
+  // 1 Mio. × 2 + 0,1 Mio. × 10 + 1 Mio. × 0,10 = 3,10 $
+  fast(o.eur, 3.1 * 0.86);
+  assert.match(o.posten[0].text, /GPT-6.2 Sol: 10 Anfragen/); assert.equal(o.posten[0].annahme, true);
+  fast(k.posten.find(p => /K3:/.test(p.text)).eur, 18 * 0.86);
+  assert.equal(r.dienste.find(d => d.id === 'claude').posten.length, 0, 'Claude aktiv, aber ohne Verbrauch');
+  assert.ok(r.hinweise.some(h => /kimi-k9.*wie Kimi K3/.test(h)));
+  assert.ok(!r.dienste.some(d => d.id === 'openai' && d.posten.length === 0));
+  // nicht eingerichtet und nichts verbraucht: kein Eintrag
+  assert.ok(!kostenRechnen({ verbrauch: [], dienste: { claude: true } }, {}).dienste.some(d => d.id === 'openai'));
 });

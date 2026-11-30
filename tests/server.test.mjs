@@ -42,7 +42,7 @@ test('Anmeldung: falsches Passwort, richtiges Passwort, geschützte Pfade', asyn
   const tk = x.d.token;
   x = await json('/api/status', { token: tk });
   assert.equal((await json('/api/stimme', { token: tk, body: { text: 'Hallo' } })).status, 501, 'ohne KUGEL_API_KEY: nicht eingerichtet');
-  assert.equal(x.status, 200); assert.equal(x.d.version, 8); assert.equal(x.d.kosten, true); assert.equal(x.d.stimme, false); assert.equal(x.d.abschreiben, true);
+  assert.equal(x.status, 200); assert.equal(x.d.version, 9); assert.equal(x.d.kosten, true); assert.deepEqual(x.d.ki, { claude: true, openai: false, kimi: false }); assert.equal(x.d.stimme, false); assert.equal(x.d.abschreiben, true);
 });
 
 test('Anmeldung: Sperre nach 10 Fehlversuchen je IP', async () => {

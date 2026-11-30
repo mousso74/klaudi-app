@@ -261,3 +261,9 @@ details.klapp[open] summary::after{transform:rotate(-90deg)}
 .kosten-neu{display:grid;grid-template-columns:1fr 110px;gap:8px;margin:6px 0}
 .kosten-neu input{width:100%;border:1.5px solid var(--rand);border-radius:12px;padding:11px 12px;background:#fff;font-size:16px;outline:0}
 .kosten-neu input:focus{border-color:var(--o)}
+.ki-aufgaben{margin:8px 0}
+.ki-aufgaben summary{font-weight:650;cursor:pointer;padding:8px 0;color:var(--o-tief,inherit)}
+.v-modelle{display:flex;flex-direction:column;gap:2px;margin:8px 0}
+.v-antwort{padding:10px 0;border-bottom:1px solid var(--rand)}
+.v-antwort p{margin:6px 0;white-space:pre-wrap}
+.v-antwort small{color:var(--l);font-size:.82em}

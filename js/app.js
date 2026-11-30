@@ -1,5 +1,6 @@
 import { db, einstellungen, einstellungenSpeichern, neueId, exportieren, importieren } from './db.js';
-import { ordnen, ueberarbeiten, sprechen, schluesselTesten, fehlerText, standFortschreiben, STANDARD_MODELL, STANDARD_STIL } from './ki.js';
+import { ordnen, ueberarbeiten, sprechen, schluesselTesten, vergleichen, fehlerText, standFortschreiben, STANDARD_MODELL, STANDARD_STIL } from './ki.js';
+import { MODELLE, ANBIETER, AUFGABEN, anbieterVon, modellName } from './anbieter.js';
 import { regelZuordnung, ausgehendZuordnung, zone, treffer, e164, kollisionen, kontaktVorschlaege, gleicheNummer, nummernVon, adressenVon, hatNummer, hatAdresse, doppelteFinden, zielVonPaar, kontakteVereinen, kurznamen, kurznamenVorschlag, beteiligteEinmalig, kontaktDatenImText } from './rechnen.js';
 import { standVeraltet, zaehltFuerStand, STAND_THEMEN } from './stand.js';
 import { esc, KANAELE, ROLLEN, kuerzel, zeitKurz, isoTag, langDatum, wt, terminStart, sendeLink, bildVerkleinern, ics, dateiTeilenOderLaden, spracheStarten, vorlesen as vorlesenRoh, vorlesenServer, vorlesenStopp, liestVor, vorleseStatus, deutscheStimmen, stimmenLaden, stimmQualitaet, stimmName } from './hilfen.js';
@@ -8,7 +9,7 @@ import { vormerken, allesVormerken, anmelden, abgleichen, nehmen, lokalBehalten 
 import { SERVER } from './config.js';
 import { kostenRechnen, kostenCsv, kostenEinstellungen, euro, STANDARD as KOSTEN_STANDARD, PREISE_STAND } from './kosten.js';
 
-const APP_VERSION = '1.10.0';
+const APP_VERSION = '1.11.0';
 const $ = s => document.querySelector(s);
 // Vorlesen mit der in den Einstellungen gewählten Stimme und dem Tempo dieses Geräts
 // Vorlesen: Server-Stimme (KugelAudio „Tanja“), wenn eingerichtet und gewählt; sonst oder bei Fehler die Stimme des Geräts
@@ -1193,6 +1194,61 @@ function mehrMenue() {
   });
 }
 
+// ---------- KI-Modelle: Auswahl und Vergleich ----------
+const kiDa = a => a === 'claude' ? (!verbunden() || S.einst.ki?.claude !== false) : verbunden() && !!S.einst.ki?.[a];
+const STUFE = { stark: 'stark', mittel: 'mittel', guenstig: 'günstig' };
+let kiLive = null; // vom Server: welche ChatGPT-/Kimi-Modelle es wirklich gibt
+function modellOptionen(gewaehlt, { wieOben = false } = {}) {
+  let h = wieOben ? `<option value="" ${!gewaehlt ? 'selected' : ''}>wie oben</option>` : '';
+  const bekannt = new Set(MODELLE.map(m => m.id));
+  for (const [a, an] of Object.entries(ANBIETER)) {
+    const da = kiDa(a), live = kiLive?.[a]?.modelle;
+    const liste = MODELLE.filter(m => m.anbieter === a).map(m => ({ ...m, fehlt: live && !live.includes(m.id) }))
+      .concat((live || []).filter(id => !bekannt.has(id)).map(id => ({ id, name: modellName(id), weitere: true })));
+    if (gewaehlt && anbieterVon(gewaehlt) === a && !liste.some(m => m.id === gewaehlt)) liste.push({ id: gewaehlt, name: modellName(gewaehlt) });
+    h += `<optgroup label="${esc(an.name + ' (' + an.firma + ')' + (da ? '' : ' – Schlüssel fehlt'))}">` + liste.map(m => {
+      const aus = !da || m.fehlt;
+      return `<option value="${esc(m.id)}" ${m.id === gewaehlt ? 'selected' : ''} ${aus && m.id !== gewaehlt ? 'disabled' : ''}>${esc(m.name)}${m.stufe ? ' · ' + STUFE[m.stufe] : ''}${m.fehlt ? ' (nicht verfügbar)' : ''}${!da ? ' (Schlüssel fehlt)' : ''}</option>`;
+    }).join('') + '</optgroup>';
+  }
+  return h;
+}
+function kiHinweis() {
+  if (!verbunden()) return 'Ohne Server geht nur Claude. ChatGPT und Kimi laufen über den klaudi-Server.';
+  const fehlt = Object.entries(ANBIETER).filter(([a]) => !kiDa(a)).map(([, an]) => `${an.name} (${an.secret})`);
+  return 'Günstig für Routine: Haiku 5.5 kostet etwa ein Vierzigstel von Opus 5.5, Sonnet 5.5 die Hälfte.' + (fehlt.length ? ` Ausgegraut, weil auf dem Server kein Schlüssel hinterlegt ist: ${fehlt.join(', ')}.` : '');
+}
+async function kiModelleLaden() {
+  try { kiLive = await worker('/api/ki/modelle'); } catch { return; }
+  if (kiLive?.da) { const ki = kiLive.da; if (JSON.stringify(ki) !== JSON.stringify(S.einst.ki)) S.einst = await einstellungenSpeichern({ ...S.einst, ki }); }
+  for (const sel of document.querySelectorAll('#e-modell, [data-aufgabe]')) { const v = sel.value; sel.innerHTML = modellOptionen(v, { wieOben: !!sel.dataset.aufgabe }); sel.value = v; }
+  const h = $('#e-ki-hinweis'); if (h) h.textContent = kiHinweis() + Object.keys(ANBIETER).filter(a => kiLive[a]?.fehler).map(a => ` ${kiLive[a].fehler}`).join('');
+}
+function vergleichBlatt() {
+  const frei = MODELLE.filter(m => kiDa(m.anbieter));
+  const vor = [S.einst.modell || STANDARD_MODELL, ...frei.filter(m => m.anbieter !== anbieterVon(S.einst.modell || STANDARD_MODELL) && m.stufe !== 'guenstig').map(m => m.id)].filter((x, i, a) => a.indexOf(x) === i && frei.some(m => m.id === x)).slice(0, 3);
+  blatt(kopfBlatt('KI vergleichen') + `
+    <p class="hinweis">Dieselbe Frage geht an mehrere Modelle, mit deinen echten Daten. Es wird nichts gespeichert und nichts verschickt. Jede Antwort kostet ein paar Cent.</p>
+    <label class="feld"><span>Frage an klaudi</span><textarea id="v-frage" style="min-height:80px">Was ist auf meinen Baustellen diese Woche offen, und wem muss ich noch antworten?</textarea></label>
+    <div class="v-modelle">${frei.map(m => `<label class="schalter"><input type="checkbox" value="${esc(m.id)}" ${vor.includes(m.id) ? 'checked' : ''}><span>${esc(m.name)} · ${STUFE[m.stufe]}</span></label>`).join('')}</div>
+    ${frei.length < MODELLE.length ? `<p class="hinweis">${esc(kiHinweis())}</p>` : ''}
+    <div class="knoepfe"><button class="knopf ja" id="v-los">Fragen</button></div>
+    <div id="v-ergebnis"></div>`);
+  $('#v-los').onclick = async () => {
+    const frage = $('#v-frage').value.trim(), modelle = [...document.querySelectorAll('.v-modelle input:checked')].map(x => x.value);
+    if (!frage) return toast('Bitte eine Frage eingeben.');
+    if (!modelle.length || modelle.length > 4) return toast('Bitte ein bis vier Modelle wählen.');
+    const b = $('#v-los'), box = $('#v-ergebnis'); b.disabled = true; b.textContent = 'Frage …';
+    box.innerHTML = modelle.map(m => `<div class="v-antwort"><b>${esc(modellName(m))}</b><p class="hinweis">denkt nach …</p></div>`).join('');
+    const erg = await vergleichen(S.einst, daten(), frage, modelle);
+    if (!$('#v-ergebnis')) return;
+    box.innerHTML = erg.map(r => `<div class="v-antwort"><div class="kosten-zeile"><b>${esc(modellName(r.modell))}</b><small>${String(r.sek.toFixed(1)).replace('.', ',')} s</small></div>
+      ${r.ok ? `<p>${esc(r.antwort)}</p>${r.quellen.length ? `<small>${r.quellen.length} Quelle${r.quellen.length === 1 ? '' : 'n'}: ${esc(r.quellen.map(q => q.beschreibung).join(' · '))}</small>` : ''}` : `<p class="hinweis warn">${esc(r.fehler)}</p>`}</div>`).join('')
+      + '<p class="hinweis">Was es gekostet hat, steht in den Einstellungen unter Kosten, je Modell.</p>';
+    b.disabled = false; b.textContent = 'Nochmal fragen';
+  };
+}
+
 function einstellungenBlatt() {
   const e = S.einst;
   blatt(kopfBlatt('Einstellungen') + `
@@ -1219,11 +1275,16 @@ function einstellungenBlatt() {
     ${verbunden() ? `<div class="hinweis">Angemeldet am Server ${esc(S.einst.server.replace(/^https:\/\//, ''))}. Alle Geräte mit diesem Passwort sehen dieselben Daten.${S.einst.syncZeit ? ' Zuletzt abgeglichen ' + zeitKurz(new Date(S.einst.syncZeit).toISOString()) + '.' : ''}</div>
     <div class="knoepfe"><button class="knopf" id="e-sync">Jetzt abgleichen</button><button class="knopf" id="e-abmelden">Abmelden</button></div>`
     : `<div class="hinweis warn">Nicht angemeldet. Daten liegen nur auf diesem Gerät.</div><div class="knoepfe"><button class="knopf ja" id="e-anmelden">Anmelden</button></div>`}
-    <h3>Claude</h3>
+    <h3>KI</h3>
     ${verbunden() ? '' : `<label class="feld"><span>Anthropic API-Schlüssel (nur ohne Server nötig)</span><input id="e-key" type="password" value="${esc(e.apiKey || '')}" placeholder="sk-ant-…" autocomplete="off"></label>`}
-    <label class="feld"><span>Modell</span><input id="e-modell" value="${esc(e.modell || STANDARD_MODELL)}"></label>
+    <label class="feld"><span>Modell für alles</span><select id="e-modell">${modellOptionen(e.modell || STANDARD_MODELL)}</select></label>
+    <p class="hinweis" id="e-ki-hinweis">${esc(kiHinweis())}</p>
+    <details class="ki-aufgaben" ${Object.values(e.modelle || {}).some(Boolean) ? 'open' : ''}><summary>Je Aufgabe ein anderes Modell</summary>
+      <p class="hinweis">Spart Geld: ein günstiges Modell für Routine (z.B. Projektstand), ein starkes für Einordnen und Entwürfe.</p>
+      ${Object.entries(AUFGABEN).map(([k, a]) => `<label class="feld"><span>${esc(a.name)}</span><select data-aufgabe="${k}">${modellOptionen(e.modelle?.[k] || '', { wieOben: true })}</select><small>${esc(a.text)}</small></label>`).join('')}
+    </details>
     <label class="feld"><span>Gründlichkeit</span><select id="e-effort">${[['low', 'schnell'], ['medium', 'mittel'], ['high', 'gründlich']].map(([v, n]) => `<option value="${v}" ${(e.effort || 'low') === v ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
-    <div class="knoepfe"><button class="knopf" id="e-test">Claude testen</button></div>
+    <div class="knoepfe"><button class="knopf" id="e-test">KI testen</button>${verbunden() ? '<button class="knopf" id="e-vergleich">KI vergleichen</button>' : ''}</div>
     <div class="knoepfe"><button class="knopf ja" id="e-ok">Speichern</button></div>
     <h3>Daten</h3>
     <label class="feld"><span>Startpaket einfügen</span><textarea id="e-paket" style="min-height:70px" placeholder="Code aus dem Chat hier einfügen"></textarea></label>
@@ -1231,7 +1292,7 @@ function einstellungenBlatt() {
     <div class="knoepfe"><button class="knopf" id="e-export">Backup sichern</button><label class="knopf">Backup laden<input id="e-import" type="file" accept="application/json,.json" hidden></label></div>
     <div class="knoepfe">${verbunden() ? '<button class="knopf" id="e-neuladen">Dieses Gerät neu laden</button>' : '<button class="knopf" id="e-demo">Beispieldaten</button><button class="knopf" id="e-loeschen" style="color:var(--o-tief)">Alles löschen</button>'}</div>
     <p class="hinweis" style="margin-top:12px">klaudi ${APP_VERSION}</p>`);
-  const lies = () => ({ ...S.einst, name: $('#e-name').value.trim(), firma: $('#e-firma').value.trim(), rolle: $('#e-rolle').value, signatur: $('#e-sig').value.trim(), stil: $('#e-stil').value.trim() === STANDARD_STIL ? '' : $('#e-stil').value.trim(), apiKey: $('#e-key') ? $('#e-key').value.trim() : S.einst.apiKey, modell: $('#e-modell').value.trim() || STANDARD_MODELL, effort: $('#e-effort').value, vorlesenAuto: $('#e-vorlesen').checked, stimme: $('#e-stimme').value, tempo: Number($('#e-tempo').value) || 1, abendfrage: abendLesen() });
+  const lies = () => ({ ...S.einst, name: $('#e-name').value.trim(), firma: $('#e-firma').value.trim(), rolle: $('#e-rolle').value, signatur: $('#e-sig').value.trim(), stil: $('#e-stil').value.trim() === STANDARD_STIL ? '' : $('#e-stil').value.trim(), apiKey: $('#e-key') ? $('#e-key').value.trim() : S.einst.apiKey, modell: $('#e-modell').value || STANDARD_MODELL, modelle: Object.fromEntries([...document.querySelectorAll('[data-aufgabe]')].filter(x => x.value).map(x => [x.dataset.aufgabe, x.value])), effort: $('#e-effort').value, vorlesenAuto: $('#e-vorlesen').checked, stimme: $('#e-stimme').value, tempo: Number($('#e-tempo').value) || 1, abendfrage: abendLesen() });
   // Stimmenliste: Tanja (wenn der Server sie anbietet), Automatisch, dann die Stimmen des Geräts
   let geraeteStimmen = null;
   const stimmenFuellen = () => {
@@ -1265,10 +1326,15 @@ function einstellungenBlatt() {
   $('#e-abmelden') && ($('#e-abmelden').onclick = async () => { if (!confirm('Auf diesem Gerät abmelden? Die Daten bleiben auf dem Server.')) return; await synchronisieren(); fetch(S.einst.server + '/api/logout', { method: 'POST', headers: { Authorization: 'Bearer ' + S.einst.token } }).catch(() => {}); S.einst = await einstellungenSpeichern({ ...S.einst, token: '' }); blattZu(); render(); anmeldeBlatt(); });
   $('#e-anmelden') && ($('#e-anmelden').onclick = () => anmeldeBlatt());
   $('#e-test').onclick = async () => {
-    const b = $('#e-test'); b.disabled = true; b.textContent = 'Teste …';
-    try { await schluesselTesten(lies()); toast('Schlüssel funktioniert.'); } catch (err) { toast(fehlerText(err), 5000); }
-    b.disabled = false; b.textContent = 'Schlüssel testen';
+    const b = $('#e-test'), e2 = lies(); b.disabled = true; b.textContent = 'Teste …';
+    const modelle = [...new Set([e2.modell, ...Object.values(e2.modelle)])];
+    const fehler = [];
+    for (const m of modelle) { try { await schluesselTesten(e2, m); } catch (err) { fehler.push(`${modellName(m)}: ${fehlerText(err)}`); } }
+    toast(fehler.length ? fehler.join(' · ') : (modelle.length > 1 ? 'Alle gewählten Modelle antworten.' : `${modellName(modelle[0])} antwortet.`), fehler.length ? 8000 : 3000);
+    b.disabled = false; b.textContent = 'KI testen';
   };
+  $('#e-vergleich') && ($('#e-vergleich').onclick = () => vergleichBlatt());
+  if (verbunden()) kiModelleLaden();
   $('#e-paket-ok').onclick = async () => { await startpaketLaden($('#e-paket').value); };
   $('#e-export').onclick = async () => dateiTeilenOderLaden(`klaudi-backup-${isoTag(new Date())}.json`, JSON.stringify(await exportieren()), 'application/json');
   $('#e-import').onchange = async ev => {
@@ -1768,9 +1834,10 @@ function faehigkeitenHolen({ still = false } = {}) {
   if (!verbunden()) return Promise.resolve();
   return worker('/api/status').then(st => {
     const neu = { whatsapp: !!st.whatsapp, unipile: !!st.unipile, stimmeServer: !!st.stimme, stimmeServerFehlt: !st.stimme };
+    if (st.ki) neu.ki = st.ki;
     // Server-Stimme zum ersten Mal da: einmal als Vorlese-Stimme setzen (in den Einstellungen änderbar)
     if (neu.stimmeServer && !S.einst.stimmeServerGesehen) Object.assign(neu, { stimme: SERVER_STIMME, stimmeServerGesehen: true });
-    if (Object.keys(neu).some(k => neu[k] !== S.einst[k])) return einstellungenSpeichern({ ...S.einst, ...neu }).then(e => { S.einst = e; if (!still) render(); });
+    if (Object.keys(neu).some(k => JSON.stringify(neu[k]) !== JSON.stringify(S.einst[k]))) return einstellungenSpeichern({ ...S.einst, ...neu }).then(e => { S.einst = e; if (!still) render(); });
   }).catch(() => {});
 }
 

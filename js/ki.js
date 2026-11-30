@@ -3,8 +3,9 @@ import Anthropic from '../vendor/anthropic.mjs';
 import { isoTag, langDatum } from './hilfen.js';
 import { kalenderHilfe, vorlagePruefen, kurznamen, nummernVon, adressenVon } from './rechnen.js';
 import { STAND_SCHEMA, standAnfrage, standAnwenden, standEintraege } from './stand.js';
+import { STANDARD_MODELL, ANBIETER, anbieterVon, modellFuer, mitErsatzmodell, jsonAus } from './anbieter.js';
 
-export const STANDARD_MODELL = 'claude-opus-5-5';
+export { STANDARD_MODELL };
 
 export const STANDARD_STIL = `Kurze, direkte Sätze. Ein Gedanke pro Zeile. Fließtext, keine Aufzählungszeichen, kein Fettdruck.
 Keine Floskeln, kein KI-Ton. Nur was dem Empfänger nützt.
@@ -128,11 +129,18 @@ ENTSCHEIDUNGEN DES CHEFS (so hat er früher zugeordnet):
 ${entscheidungen(daten)}`;
 }
 
-async function anfrage(einst, params) {
+// aufgabe: ordnen, sprechen, ueberarbeiten, stand (je Aufgabe ein eigenes Modell möglich, siehe Einstellungen)
+// info: wird mit dem tatsächlich benutzten Modell gefüllt (für „KI vergleichen“)
+async function anfrage(einst, params, aufgabe = '', info = null) {
+  const modell = params.model || modellFuer(einst, aufgabe);
+  const anbieter = anbieterVon(modell);
+  if (info) Object.assign(info, { modell, anbieter });
+  if (anbieter !== 'claude') return anfrageServer(einst, modell, params, info);
   const c = client(einst);
-  const basis = { model: einst.modell || STANDARD_MODELL, max_tokens: 16000, ...params };
+  const basis = { max_tokens: 16000, ...params, model: modell };
   let antwort;
-  try {
+  if (!mitErsatzmodell(modell)) antwort = await c.messages.create(basis); // Haiku: kein Ersatzmodell
+  else try {
     // Bei einer Ablehnung durch Sicherheitsfilter springt automatisch ein Ersatzmodell ein.
     antwort = await c.beta.messages.create({ ...basis, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' });
   } catch (e) {
@@ -140,10 +148,28 @@ async function anfrage(einst, params) {
     if (e instanceof Anthropic.BadRequestError) antwort = await c.messages.create(basis);
     else throw e;
   }
+  if (info) Object.assign(info, { modell: antwort.model || modell, verbrauch: antwort.usage || null });
   if (antwort.stop_reason === 'refusal') throw new Error('Claude hat diese Anfrage abgelehnt.');
   if (antwort.stop_reason === 'max_tokens') throw new Error('Antwort war zu lang und wurde abgeschnitten.');
   const text = antwort.content.filter(b => b.type === 'text').map(b => b.text).join('');
   return text;
+}
+
+// ChatGPT und Kimi: immer über den eigenen Server, die Schlüssel liegen nur dort
+async function anfrageServer(einst, modell, params, info) {
+  const name = ANBIETER[anbieterVon(modell)].name;
+  if (!(einst.server && einst.token)) throw new Error(`${name} geht nur über den klaudi-Server. Bitte anmelden oder Claude wählen.`);
+  let r;
+  try {
+    r = await fetch(einst.server + '/api/ki', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + einst.token },
+      body: JSON.stringify({ modell, system: params.system || '', messages: params.messages, schema: params.output_config?.format?.schema || null, effort: params.output_config?.effort || 'low', max_tokens: params.max_tokens || 16000 }) });
+  } catch { throw new Error(`Keine Verbindung zum Server. Bist du online?`); }
+  const t = await r.text(); let d = {}; try { d = JSON.parse(t); } catch {}
+  if (!r.ok) throw new Error(d.fehler || (r.status === 404 ? 'Der Server ist noch nicht auf dem neuesten Stand (ChatGPT/Kimi fehlen dort).' : `${name}-Fehler (${r.status})`));
+  if (info) Object.assign(info, { modell: d.modell || modell });
+  if (d.stop === 'refusal') throw new Error(`${name} hat diese Anfrage abgelehnt.`);
+  if (d.stop === 'max_tokens') throw new Error('Antwort war zu lang und wurde abgeschnitten.');
+  return d.text || '';
 }
 
 export function fehlerText(e) {
@@ -177,8 +203,8 @@ ${eingang.text || '(kein Text)'}
     system: systemPrompt(einst),
     messages: [{ role: 'user', content: inhalt }],
     output_config: { effort: einst.effort || 'low', format: { type: 'json_schema', schema: SCHEMA } }
-  });
-  const v = JSON.parse(text);
+  }, 'ordnen');
+  const v = jsonAus(text);
   const offenIds = new Set((daten.aufgaben || []).filter(a => !a.erledigt).map(a => a.id));
   v.aufgaben_erledigt = (v.aufgaben_erledigt || []).filter(x => offenIds.has(x.aufgabe_id));
   if (!v.antwort_noetig && eingang.kanal !== 'memo') v.entwuerfe = (v.entwuerfe || []).filter(x => x.kanal === 'tel');
@@ -214,7 +240,7 @@ function wissen(daten, budget = 160000) {
   return `NACHRICHTEN (neueste zuerst):\n${zeilen.join('\n')}\n\nVERMERKE:\n${JSON.stringify(vermerke)}\n\nAUFGABEN:\n${JSON.stringify(aufgaben)}`;
 }
 
-export async function sprechen(einst, daten, gesagt, { projektId = '' } = {}) {
+export async function sprechen(einst, daten, gesagt, { projektId = '', info = null } = {}) {
   const gesetzt = projektId && daten.projekte.find(p => p.id === projektId);
   const sys = systemPrompt(einst) + `
 
@@ -229,8 +255,8 @@ Der Chef spricht gerade auf der Seite des Projekts „${gesetzt.name}“ (projek
     system: sys,
     messages: [{ role: 'user', content: `${kontextText(daten)}\n\n${wissen(daten)}\n\nDER CHEF SAGT:\n"""\n${gesagt}\n"""` }],
     output_config: { effort: einst.effort || 'low', format: { type: 'json_schema', schema: SPRECH_SCHEMA } }
-  });
-  const r = JSON.parse(text);
+  }, 'sprechen', info);
+  const r = jsonAus(text);
   if (gesetzt && !r.projekt_id) r.projekt_id = gesetzt.id;
   if (r.art === 'termin') { const v = vorlagePruefen({ termine: [{ ...r.termin, ersetzt_termin_id: '' }] }, daten.termine || []); r.termin = v.termine[0]; r.warnungen = v.warnungen; }
   if (r.art === 'nachricht') r.warnungen = vorlagePruefen({ entwuerfe: [r.nachricht] }).warnungen;
@@ -255,18 +281,29 @@ ${entwurf.text}
 
 Anweisung des Chefs: ${anweisung}` }],
     output_config: { effort: 'low' }
-  })).trim();
+  }, 'ueberarbeiten')).trim();
 }
 
-export async function schluesselTesten(einst) {
-  await anfrage(einst, { max_tokens: 2000, messages: [{ role: 'user', content: 'Antworte nur mit: ok' }], output_config: { effort: 'low' } });
+export async function schluesselTesten(einst, modell = '') {
+  await anfrage(einst, { max_tokens: 2000, messages: [{ role: 'user', content: 'Antworte nur mit: ok' }], output_config: { effort: 'low' }, ...(modell ? { model: modell } : {}) });
   return true;
+}
+
+// Dieselbe Frage an mehrere Modelle (nur lesen, es wird nichts gespeichert)
+export async function vergleichen(einst, daten, frage, modelle) {
+  return Promise.all(modelle.map(async modell => {
+    const info = {}, t0 = Date.now();
+    try {
+      const r = await sprechen({ ...einst, modelle: { ...(einst.modelle || {}), sprechen: modell } }, daten, frage, { info });
+      return { modell, ok: true, antwort: r.antwort, quellen: r.quellen || [], art: r.art, sek: (Date.now() - t0) / 1000 };
+    } catch (e) { return { modell, ok: false, fehler: fehlerText(e), sek: (Date.now() - t0) / 1000 }; }
+  }));
 }
 
 // Projektstand fortschreiben (gesammelt: beim Öffnen der Projektseite, wenn es Neues gibt)
 export async function standFortschreiben(einst, p, daten) {
   const eintraege = standEintraege(p, daten.eingang || []);
   const { system, user } = standAnfrage(p, { eintraege, kontakte: daten.kontakte, aufgaben: daten.aufgaben, termine: daten.termine, einst });
-  const text = await anfrage(einst, { system, messages: [{ role: 'user', content: user }], output_config: { effort: 'low', format: { type: 'json_schema', schema: STAND_SCHEMA } } });
-  return standAnwenden(p, JSON.parse(text), { eintraege, alleIds: (daten.eingang || []).filter(e => e.projektId === p.id).map(e => e.id) });
+  const text = await anfrage(einst, { system, messages: [{ role: 'user', content: user }], output_config: { effort: 'low', format: { type: 'json_schema', schema: STAND_SCHEMA } } }, 'stand');
+  return standAnwenden(p, jsonAus(text), { eintraege, alleIds: (daten.eingang || []).filter(e => e.projektId === p.id).map(e => e.id) });
 }

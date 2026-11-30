@@ -12,13 +12,14 @@ export const PASSWORT = 'test-passwort-123';
 export const ANTHROPIC_KEY = 'sk-ant-server-geheim';
 export const APP_SECRET = 'meta-app-secret';
 export const VERIFY_TOKEN = 'verify-123';
+export const OPENAI_KEY = 'sk-openai-test';
 
 const freierPort = () => new Promise(ok => { const s = http.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => ok(p)); }); });
 
 // Attrappe für api.anthropic.com und graph.facebook.com
 export async function attrappe() {
   const port = await freierPort();
-  const a = { port, url: `http://127.0.0.1:${port}`, kugel: [], claude: [], graph: [], stt: [], unipile: [], upHooks: [], twilio: [], twNummern: [], upUsers: {}, upChats: {}, sttText: 'Hallo, hier ist Berger, bitte zurückrufen.', claudeAntwort: null };
+  const a = { port, url: `http://127.0.0.1:${port}`, kugel: [], claude: [], graph: [], stt: [], unipile: [], upHooks: [], twilio: [], twNummern: [], upUsers: {}, upChats: {}, sttText: 'Hallo, hier ist Berger, bitte zurückrufen.', claudeAntwort: null, chat: [], chatAntwort: null, chatFehler: null };
   a.server = http.createServer(async (req, res) => {
     let body = ''; for await (const c of req) body += c;
     const send = (status, obj, typ = 'application/json') => { res.writeHead(status, { 'content-type': typ, 'request-id': 'req_test' }); res.end(typeof obj === 'string' || Buffer.isBuffer(obj) ? obj : JSON.stringify(obj)); };
@@ -29,6 +30,21 @@ export async function attrappe() {
       if (a.kugelPleite) return send(402, { error: 'Insufficient credits', error_code: 'INSUFFICIENT_CREDITS', code: 402 });
       res.writeHead(200, { 'content-type': 'audio/pcm', 'x-sample-rate': '24000', 'x-audio-format': 'pcm_s16le' });
       return res.end(Buffer.alloc(4800)); // 0,1 s Stille
+    }
+    // OpenAI (/v1/…) und Kimi (/moonshot/v1/…): Chat Completions und Modell-Liste
+    if (/\/v1\/models$/.test(req.url)) {
+      const kimi = req.url.startsWith('/moonshot/');
+      if (req.headers.authorization !== 'Bearer ' + (kimi ? 'kimi-key' : OPENAI_KEY)) return send(401, { error: { message: 'Incorrect API key', type: 'invalid_request_error' } });
+      return send(200, { object: 'list', data: (kimi ? ['kimi-k3', 'kimi-k2.6', 'moonshot-v1-embedding'] : ['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6-luna', 'gpt-6.1-terra', 'gpt-realtime-2', 'text-embedding-3-large', 'gpt-5.5-pro']).map(id => ({ id, object: 'model' })) });
+    }
+    if (/\/v1\/chat\/completions$/.test(req.url)) {
+      const b = JSON.parse(body || '{}'), kimi = req.url.startsWith('/moonshot/');
+      a.chat.push({ url: req.url, headers: req.headers, body: b, anbieter: kimi ? 'kimi' : 'openai' });
+      if (req.headers.authorization !== 'Bearer ' + (kimi ? 'kimi-key' : OPENAI_KEY)) return send(401, { error: { message: 'Incorrect API key', type: 'invalid_request_error' } });
+      const f = a.chatFehler?.(b); if (f) return send(f[0], f[1]);
+      const inhalt = a.chatAntwort ? a.chatAntwort(b) : { ok: true };
+      return send(200, { id: 'chatcmpl-test', object: 'chat.completion', model: b.model, choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: typeof inhalt === 'string' ? inhalt : JSON.stringify(inhalt) } }],
+        usage: a.chatUsage || { prompt_tokens: 1000, completion_tokens: 200, total_tokens: 1200, prompt_tokens_details: { cached_tokens: 400 } } });
     }
     if (req.url.startsWith('/v1/messages')) {
       const b = JSON.parse(body || '{}');

@@ -7,14 +7,16 @@
 // Secrets (werden vom GitHub-Workflow gesetzt):
 //   APP_PASSWORT       Passwort für die Anmeldung in der App
 //   ANTHROPIC_API_KEY  Anthropic-Schlüssel
+//   optional weitere KI: OPENAI_API_KEY (ChatGPT), MOONSHOT_API_KEY (Kimi). Fehlt ein Schlüssel, ist der Anbieter in der App ausgegraut.
 //   optional für WhatsApp: WA_TOKEN, WA_PHONE_ID, APP_SECRET, VERIFY_TOKEN
 //   optional WhatsApp über Unipile (API v2): UNIPILE_KEY (API-Key), UNIPILE_ACCOUNT_ID (acc_…), optional UNIPILE_DSN (Basis, Standard https://api.unipile.com/v2)
 //   optional Mailbox über Twilio: TWILIO_SID, TWILIO_TOKEN
 //   optional Vorlese-Stimme über KugelAudio (EU): KUGEL_API_KEY; Variablen KUGEL_STIMME (Voice-ID), KUGEL_MODELL
 // Variablen (wrangler.toml): GRAPH_VERSION, APP_ORIGIN. Bindung: DB (D1)
-// Nur für Tests: ANTHROPIC_URL, GRAPH_URL (Ziel-Adressen), LANGSAM=0
+// Nur für Tests: ANTHROPIC_URL, OPENAI_URL, MOONSHOT_URL, GRAPH_URL (Ziel-Adressen), LANGSAM=0
 
 import { STAND_SCHEMA, standAnfrage, standAnwenden, standEintraege } from '../../js/stand.js';
+import { ANBIETER, anbieterVon, modellFuer, zuChat, ausChat, chatModelle, jsonAus } from '../../js/anbieter.js';
 
 const TAG = 24 * 60 * 60 * 1000;
 const SITZUNG_TAGE = 400;
@@ -386,6 +388,15 @@ export default {
     }
 
     // ---------- Kosten: gemessener Verbrauch je Monat, bei Twilio zusätzlich die echte Abrechnung ----------
+    // ---------- Weitere KI-Anbieter (ChatGPT, Kimi; Claude geht auch) ----------
+    if (url.pathname === '/api/ki' && req.method === 'POST') {
+      const b = await req.json().catch(() => ({}));
+      if (!b.modell || !Array.isArray(b.messages)) return json({ fehler: 'modell und messages fehlen' }, 400);
+      try { return json(await kiAnfrage(env, b)); }
+      catch (err) { return json({ fehler: err.message, anbieter: anbieterVon(b.modell) }, err.status && err.status < 500 ? err.status : 502); }
+    }
+    if (url.pathname === '/api/ki/modelle' && req.method === 'GET') return json(await kiModelle(env));
+
     if (url.pathname === '/api/kosten' && req.method === 'GET') {
       const monat = /^\d{4}-(0[1-9]|1[0-2])$/.test(url.searchParams.get('monat') || '') ? url.searchParams.get('monat') : monatJetzt();
       const { results: verbrauch = [] } = await env.DB.prepare('SELECT dienst, art, menge, n FROM verbrauch WHERE monat = ? ORDER BY dienst, art').bind(monat).all();
@@ -393,10 +404,10 @@ export default {
       const monate = [...new Set([monatJetzt(), ...m.map(z => z.monat)])].sort().reverse();
       const seit = Number((await env.DB.prepare(`SELECT v FROM meta WHERE k = 'verbrauch_seit'`).first())?.v) || 0;
       const twilio = env.TWILIO_SID && env.TWILIO_TOKEN ? await twilioAbrechnung(env, monat) : null;
-      return json({ monat, monate, verbrauch, seit, twilio, dienste: { claude: !!env.ANTHROPIC_API_KEY, kugel: !!env.KUGEL_API_KEY, twilio: !!(env.TWILIO_SID && env.TWILIO_TOKEN), unipile: !!(env.UNIPILE_KEY && env.UNIPILE_ACCOUNT_ID), whatsapp: waDa(env), abschreiben: !!(env.AI || env.STT_URL) } });
+      return json({ monat, monate, verbrauch, seit, twilio, dienste: { claude: !!env.ANTHROPIC_API_KEY, openai: !!env.OPENAI_API_KEY, kimi: !!env.MOONSHOT_API_KEY, kugel: !!env.KUGEL_API_KEY, twilio: !!(env.TWILIO_SID && env.TWILIO_TOKEN), unipile: !!(env.UNIPILE_KEY && env.UNIPILE_ACCOUNT_ID), whatsapp: waDa(env), abschreiben: !!(env.AI || env.STT_URL) } });
     }
 
-    if (url.pathname === '/api/status') return json({ ok: true, version: 8, kosten: true, stimme: !!env.KUGEL_API_KEY, claude: !!env.ANTHROPIC_API_KEY, abschreiben: !!(env.AI || env.STT_URL), whatsapp: waDa(env), unipile: !!(env.UNIPILE_KEY && env.UNIPILE_ACCOUNT_ID), twilio: !!(env.TWILIO_SID && env.TWILIO_TOKEN) });
+    if (url.pathname === '/api/status') return json({ ok: true, version: 9, kosten: true, ki: kiDa(env), stimme: !!env.KUGEL_API_KEY, claude: !!env.ANTHROPIC_API_KEY, abschreiben: !!(env.AI || env.STT_URL), whatsapp: waDa(env), unipile: !!(env.UNIPILE_KEY && env.UNIPILE_ACCOUNT_ID), twilio: !!(env.TWILIO_SID && env.TWILIO_TOKEN) });
 
     return json({ fehler: 'Unbekannter Pfad' }, 404);
   }
@@ -863,7 +874,7 @@ async function alleObj(env, s, ab = 0) {
   return (await Promise.all(results.map(z => zeileLesen(env, z).then(e => e.obj).catch(() => null)))).filter(Boolean);
 }
 export async function standLauf(env, { max = 10 } = {}) {
-  if (!env.ANTHROPIC_API_KEY) return { aktualisiert: 0 };
+  if (!Object.values(kiDa(env)).some(Boolean)) return { aktualisiert: 0 };
   await schema(env);
   const projekte = (await alleObj(env, 'projekte')).filter(p => p.status !== 'abgeschlossen');
   if (!projekte.length) return { aktualisiert: 0 };
@@ -877,14 +888,14 @@ export async function standLauf(env, { max = 10 } = {}) {
   for (const p of faellig) {
     const eintraege = standEintraege(p, eingang);
     const { system, user } = standAnfrage(p, { eintraege, kontakte, aufgaben, termine, einst: profil });
-    const r = await fetch((env.ANTHROPIC_URL || 'https://api.anthropic.com') + '/v1/messages', { method: 'POST',
-      headers: { 'x-api-key': env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
-      body: JSON.stringify({ model: profil.modell || 'claude-opus-5-5', max_tokens: 8000, system, messages: [{ role: 'user', content: user }], output_config: { effort: 'low', format: { type: 'json_schema', schema: STAND_SCHEMA } } }) });
-    if (!r.ok) { console.log('Stand', p.id, r.status, (await r.text()).slice(0, 200)); continue; }
-    const d = await r.json();
-    await claudeZaehlen(env, d).catch(() => {});
-    if (d.stop_reason === 'refusal' || d.stop_reason === 'max_tokens') continue;
-    let antwort; try { antwort = JSON.parse((d.content || []).filter(b => b.type === 'text').map(b => b.text).join('')); } catch { continue; }
+    // Modell aus den Einstellungen (Aufgabe „Projektstand“); fehlt dessen Schlüssel, nimmt der Server Claude
+    let modell = modellFuer(profil, 'stand');
+    if (!kiDa(env)[anbieterVon(modell)]) modell = anbieterVon(modellFuer(profil)) === 'claude' ? modellFuer(profil) : 'claude-opus-5-5';
+    let d;
+    try { d = await kiAnfrage(env, { modell, max_tokens: 8000, system, messages: [{ role: 'user', content: user }], schema: STAND_SCHEMA, effort: 'low' }); }
+    catch (err) { console.log('Stand', p.id, err.status || '', err.message.slice(0, 200)); continue; }
+    if (d.stop !== 'ok') continue;
+    let antwort; try { antwort = jsonAus(d.text); } catch { continue; }
     // Neueste Fassung des Projekts nehmen, nur den Stand ersetzen
     const aktuell = (await lesen(env, 'projekte', p.id))?.obj; if (!aktuell) continue;
     const neu = standAnwenden(aktuell, antwort, { eintraege, alleIds: eingang.filter(e => e.projektId === p.id).map(e => e.id), neueId: () => 's' + zufall(5) });
@@ -934,4 +945,66 @@ async function twilioAbrechnung(env, monat) {
   const posten = (d.usage_records || []).map(x => ({ kategorie: String(x.category || ''), text: String(x.description || x.category || ''), preis: Number(x.price) || 0, menge: Number(x.usage) || 0, einheit: String(x.usage_unit || ''), waehrung: String(x.price_unit || 'usd').toUpperCase() }));
   const summe = posten.find(x => x.kategorie === 'totalprice');
   return { summe: summe ? summe.preis : null, waehrung: summe?.waehrung || posten[0]?.waehrung || 'USD', posten: posten.filter(x => x.kategorie !== 'totalprice' && x.preis > 0) };
+}
+
+// ---------- KI-Anbieter ----------
+export function kiDa(env) { return { claude: !!env.ANTHROPIC_API_KEY, openai: !!env.OPENAI_API_KEY, kimi: !!env.MOONSHOT_API_KEY }; }
+const KI_SCHLUESSEL = { claude: 'ANTHROPIC_API_KEY', openai: 'OPENAI_API_KEY', kimi: 'MOONSHOT_API_KEY' };
+const kiUrl = (env, a) => a === 'openai' ? (env.OPENAI_URL || ANBIETER.openai.url) : (env.MOONSHOT_URL || ANBIETER.kimi.url);
+function kiFehler(text, status = 502) { const e = new Error(text); e.status = status; return e; }
+
+// Eine Anfrage im Anthropic-Format an den passenden Anbieter. Ergebnis: { text, stop: 'ok'|'max_tokens'|'refusal', modell }
+// Zählt den Verbrauch je Anbieter und Modell für die Kostenübersicht.
+export async function kiAnfrage(env, { modell, system = '', messages, schema = null, effort = 'low', max_tokens = 16000 }) {
+  const a = anbieterVon(modell), name = ANBIETER[a].name;
+  const key = env[KI_SCHLUESSEL[a]];
+  if (!key) throw kiFehler(`Für ${name} ist auf dem Server kein Schlüssel hinterlegt (${KI_SCHLUESSEL[a]}).`, 400);
+  max_tokens = Math.min(Math.max(Number(max_tokens) || 16000, 256), 32000);
+  if (a === 'claude') {
+    const r = await fetch((env.ANTHROPIC_URL || 'https://api.anthropic.com') + '/v1/messages', { method: 'POST',
+      headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
+      body: JSON.stringify({ model: modell, max_tokens, system, messages, output_config: { effort: effort || 'low', ...(schema ? { format: { type: 'json_schema', schema } } : {}) } }) });
+    const t = await r.text();
+    if (!r.ok) throw kiFehler(kiFehlerText(name, r.status, t), r.status);
+    const d = JSON.parse(t);
+    await claudeZaehlen(env, d).catch(() => {});
+    return { text: (d.content || []).filter(b => b.type === 'text').map(b => b.text).join(''), stop: d.stop_reason === 'refusal' ? 'refusal' : d.stop_reason === 'max_tokens' ? 'max_tokens' : 'ok', modell: d.model || modell };
+  }
+  const schicken = streng => fetch(kiUrl(env, a) + '/chat/completions', { method: 'POST',
+    headers: { Authorization: 'Bearer ' + key, 'content-type': 'application/json' },
+    body: JSON.stringify(zuChat({ modell, system, messages, schema, effort, max_tokens }, { streng })) });
+  let r = await schicken(true), t = await r.text();
+  // Manche Modelle kennen json_schema oder reasoning_effort nicht: einmal einfacher fragen
+  if (r.status === 400 && /response_format|json_schema|reasoning|unsupported|not supported/i.test(t)) { r = await schicken(false); t = await r.text(); }
+  if (!r.ok) throw kiFehler(kiFehlerText(name, r.status, t), r.status);
+  const x = ausChat(JSON.parse(t), modell);
+  const v = x.verbrauch;
+  await zaehle(env, a, v.modell + ':ein', v.ein, 1);
+  await zaehle(env, a, v.modell + ':aus', v.aus, 0);
+  if (v.cl) await zaehle(env, a, v.modell + ':cl', v.cl, 0);
+  return { text: x.text, stop: x.stop, modell: v.modell };
+}
+
+function kiFehlerText(name, status, roh) {
+  let m = ''; try { const j = JSON.parse(roh); m = j.error?.message || j.error?.type || j.message || ''; } catch { m = String(roh || '').slice(0, 200); }
+  if (status === 401) return `${name}: Schlüssel ungültig. Bitte das Secret auf dem Server prüfen.`;
+  if (status === 402) return `${name}: Kein Guthaben mehr. Bitte beim Anbieter aufladen.`;
+  if (status === 403) return `${name}: Keine Berechtigung für dieses Modell.${m ? ' ' + m : ''}`;
+  if (status === 404) return `${name}: Dieses Modell gibt es nicht (mehr). Bitte in den Einstellungen ein anderes wählen.${m ? ' ' + m : ''}`;
+  if (status === 429) return `${name}: Zu viele Anfragen oder Guthaben aufgebraucht. ${m}`.trim();
+  return `${name}-Fehler (${status})${m ? ': ' + m : ''}`;
+}
+
+// Welche Modelle es bei den eingerichteten Anbietern wirklich gibt (kostet nichts)
+async function kiModelle(env) {
+  const da = kiDa(env), aus = { da };
+  for (const a of ['openai', 'kimi']) {
+    if (!da[a]) continue;
+    try {
+      const r = await fetch(kiUrl(env, a) + '/models', { headers: { Authorization: 'Bearer ' + env[KI_SCHLUESSEL[a]] } });
+      if (!r.ok) { aus[a] = { fehler: kiFehlerText(ANBIETER[a].name, r.status, await r.text()) }; continue; }
+      aus[a] = { modelle: chatModelle(a, (await r.json()).data || []) };
+    } catch (err) { aus[a] = { fehler: err.message }; }
+  }
+  return aus;
 }

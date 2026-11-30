@@ -2,6 +2,8 @@
 // Preise pflegen: in dieser Datei (Standard) oder in der App unter Einstellungen → Kosten (Dollarkurs, KugelAudio, Fixkosten).
 // Alle Preise ohne Gewähr; „annahme: true“ heißt: nicht aus einer Rechnung, sondern geschätzt oder aus der Preisliste.
 
+import { modellName as kiModellName } from './anbieter.js';
+
 export const PREISE_STAND = '30.11.2026';
 
 // Claude: US-Dollar je 1 Mio. Tokens (Anthropic-Preisliste). cs = Cache schreiben (5 Min.), cl = Cache lesen.
@@ -20,6 +22,34 @@ export const CLAUDE_PREISE = {
   'claude-haiku-5-5': { ein: 0.10, aus: 0.50 },
   'claude-haiku-4-5': { ein: 1, aus: 5 },
 };
+// ChatGPT und Kimi: US-Dollar je 1 Mio. Tokens, cl = Eingabe aus dem Cache.
+// Quelle: Preisvergleichsseiten (benchlm.ai, costgoat.com), Stand Ende November 2026, nicht die Rechnung: in der App als „ca.“ markiert.
+export const KI_PREISE = {
+  openai: {
+    'gpt-6.2-astra': { ein: 8, aus: 40, cl: 0.40 },
+    'gpt-6.2-sol': { ein: 2, aus: 10, cl: 0.10 },
+    'gpt-6.1-terra': { ein: 1, aus: 5, cl: 0.05 },
+    'gpt-6.1-sol': { ein: 2, aus: 10, cl: 0.10 },
+    'gpt-6-astra': { ein: 10, aus: 50, cl: 1 },
+    'gpt-6-sol': { ein: 2, aus: 10, cl: 0.20 },
+    'gpt-6-luna': { ein: 0.10, aus: 0.50, cl: 0.01 },
+    'gpt-5.6-sol': { ein: 4, aus: 20, cl: 0.40 },
+    'gpt-5.6-terra': { ein: 2, aus: 12, cl: 0.20 },
+    'gpt-5.6-luna': { ein: 0.20, aus: 1.20, cl: 0.02 },
+    'gpt-5.5': { ein: 5, aus: 30, cl: 0.50 },
+    'gpt-5.4': { ein: 2.50, aus: 15, cl: 0.25 },
+    'gpt-5.4-mini': { ein: 0.75, aus: 4.50, cl: 0.075 },
+    'gpt-5.4-nano': { ein: 0.20, aus: 1.25, cl: 0.02 },
+  },
+  kimi: {
+    'kimi-k3': { ein: 3, aus: 15, cl: 0.30 },
+    'kimi-k2.6': { ein: 0.95, aus: 4, cl: 0.16 },
+    'kimi-k2.7-code': { ein: 0.95, aus: 4, cl: 0.19 },
+  },
+};
+// Für unbekannte Modelle: lieber zu hoch als zu niedrig schätzen
+const KI_ERSATZ = { openai: 'gpt-6.2-astra', kimi: 'kimi-k3' };
+
 export const CLAUDE_WEBSUCHE_USD = 0.01; // je Suche (10 $ je 1.000)
 
 export const STANDARD = {
@@ -38,7 +68,7 @@ export const STANDARD = {
   ],
 };
 
-export const DIENSTE = { claude: 'Claude (KI)', kugel: 'KugelAudio (Vorlesen)', twilio: 'Twilio (Mailbox 089)', unipile: 'Unipile (WhatsApp)', whatsapp: 'WhatsApp Cloud API', cloudflare: 'Cloudflare (Abschreiben)' };
+export const DIENSTE = { claude: 'Claude (KI)', openai: 'ChatGPT (OpenAI)', kimi: 'Kimi (Moonshot)', kugel: 'KugelAudio (Vorlesen)', twilio: 'Twilio (Mailbox 089)', unipile: 'Unipile (WhatsApp)', whatsapp: 'WhatsApp Cloud API', cloudflare: 'Cloudflare (Abschreiben)' };
 
 // Einstellungen des Nutzers über den Standard legen
 export function kostenEinstellungen(eigene = {}) {
@@ -58,12 +88,21 @@ export function claudePreis(modell) {
   return { ein: p.ein, aus: p.aus, cs: p.cs ?? p.ein * 1.25, cl: p.cl ?? p.ein * 0.1, bekannt: !!key };
 }
 
+// Preis für ChatGPT- und Kimi-Modelle: genauer Name, sonst längster passender Anfang (z.B. „gpt-6.2-sol-2026-10-01“)
+export function kiPreis(dienst, modell) {
+  if (dienst === 'claude') return claudePreis(modell);
+  const liste = KI_PREISE[dienst] || {}, m = String(modell || '');
+  const key = liste[m] ? m : Object.keys(liste).filter(k => m.startsWith(k + '-')).sort((a, b) => b.length - a.length)[0];
+  const p = liste[key] || liste[KI_ERSATZ[dienst]] || { ein: 0, aus: 0 };
+  return { ein: p.ein, aus: p.aus, cs: p.ein, cl: p.cl ?? p.ein, bekannt: !!key, listenpreis: true };
+}
+
 const zahlDe = (n, st = 0) => Number(n || 0).toLocaleString('de-DE', { minimumFractionDigits: st, maximumFractionDigits: st });
 export const euro = n => (Math.abs(n) > 0 && Math.abs(n) < 0.01 ? '< 0,01' : Number(n || 0).toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })) + ' €';
 const anz = (n, eins, mehr) => `${zahlDe(n)} ${n === 1 ? eins : mehr}`;
 const tokens = n => n >= 1e6 ? zahlDe(n / 1e6, 2) + ' Mio.' : n >= 1e4 ? zahlDe(n / 1e3, 0) + ' Tsd.' : zahlDe(n, 0);
 const minuten = s => s < 60 ? zahlDe(s, 0) + ' s' : zahlDe(s / 60, 1) + ' Min.';
-const modellName = m => String(m).replace(/^claude-/, '').replace(/-(\d+)-(\d+)$/, ' $1.$2').replace(/-(\d+)$/, ' $1').replace(/^\w/, c => c.toUpperCase());
+const modellName = m => kiModellName(m).replace(/^Claude /, '');
 
 // verbrauch: [{dienst, art, menge, n}] vom Server; twilio: echte Abrechnung oder null; eigene: Einstellungen des Nutzers
 // Ergebnis: { dienste: [{ id, name, eur, quelle, posten: [{ text, menge, eur, annahme }] }], summe, laufend, fix, hinweise }
@@ -73,18 +112,19 @@ export function kostenRechnen({ verbrauch = [], twilio = null, dienste: aktiv = 
   const hinweise = [];
   const dienste = [];
 
-  // Claude je Modell
-  const modelle = [...new Set(verbrauch.filter(x => x.dienst === 'claude').map(x => x.art.split(':')[0]))].sort();
-  if (modelle.length || aktiv.claude) {
+  // KI je Anbieter und Modell (Claude, ChatGPT, Kimi)
+  for (const dienst of ['claude', 'openai', 'kimi']) {
+    const modelle = [...new Set(verbrauch.filter(x => x.dienst === dienst).map(x => x.art.split(':')[0]))].sort();
+    if (!modelle.length && !aktiv[dienst]) continue;
     const posten = [];
     for (const m of modelle) {
-      const p = claudePreis(m), g = a => v('claude', m + ':' + a).menge;
-      const ein = g('ein'), aus = g('aus'), cs = g('cs'), cl = g('cl'), web = g('web'), n = v('claude', m + ':ein').n;
+      const p = kiPreis(dienst, m), g = a => v(dienst, m + ':' + a).menge;
+      const ein = g('ein'), aus = g('aus'), cs = g('cs'), cl = g('cl'), web = g('web'), n = v(dienst, m + ':ein').n;
       const eur = usd((ein * p.ein + aus * p.aus + cs * p.cs + cl * p.cl) / 1e6 + web * CLAUDE_WEBSUCHE_USD);
-      posten.push({ text: `${modellName(m)}: ${anz(n, 'Anfrage', 'Anfragen')}`, menge: `${tokens(ein + cs + cl)} Tokens rein, ${tokens(aus)} raus${cl ? ` (davon ${tokens(cl)} aus dem Cache)` : ''}${web ? `, ${zahlDe(web)} Websuchen` : ''}`, eur, annahme: !p.bekannt });
-      if (!p.bekannt) hinweise.push(`Für das Modell „${m}“ ist kein Preis hinterlegt, gerechnet wie Opus 5.5.`);
+      posten.push({ text: `${modellName(m)}: ${anz(n, 'Anfrage', 'Anfragen')}`, menge: `${tokens(ein + cs + cl)} Tokens rein, ${tokens(aus)} raus${cl ? ` (davon ${tokens(cl)} aus dem Cache)` : ''}${web ? `, ${zahlDe(web)} Websuchen` : ''}`, eur, annahme: !p.bekannt || !!p.listenpreis });
+      if (!p.bekannt) hinweise.push(`Für das Modell „${m}“ ist kein Preis hinterlegt, gerechnet wie ${dienst === 'claude' ? 'Opus 5.5' : modellName(KI_ERSATZ[dienst])}.`);
     }
-    dienste.push({ id: 'claude', name: DIENSTE.claude, quelle: 'gemessen', posten, eur: posten.reduce((s, x) => s + x.eur, 0) });
+    dienste.push({ id: dienst, name: DIENSTE[dienst], quelle: 'gemessen', posten, eur: posten.reduce((s, x) => s + x.eur, 0) });
   }
 
   // KugelAudio

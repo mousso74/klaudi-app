@@ -33,6 +33,12 @@ App auf jedem Gerät öffnen (bei Bedarf einmal neu laden), Passwort eingeben. F
 
 Passwort oder Schlüssel ändern: Secret in GitHub ändern und den Workflow erneut starten.
 
+## Weitere KI: ChatGPT und Kimi (optional)
+
+Zusätzlich die Secrets `OPENAI_API_KEY` (ChatGPT, `sk-…` von platform.openai.com) und/oder `MOONSHOT_API_KEY` (Kimi, von platform.moonshot.ai) anlegen und den Workflow erneut starten. Fehlt ein Schlüssel, ist der Anbieter in der App ausgegraut. Die Schlüssel liegen nur auf dem Server, die App fragt über `/api/ki`. Der Workflow zeigt am Ende („klaudi-Stimme prüfen“), welche Modelle der Anbieter wirklich anbietet.
+
+In der App: Einstellungen → KI → Modell für alles, darunter „Je Aufgabe ein anderes Modell“ und „KI vergleichen“ (dieselbe Frage an bis zu vier Modelle, nichts wird gespeichert). Verbrauch und Kosten je Modell stehen unter Kosten.
+
 ## WhatsApp direkt (Stufe 2)
 
 Zusätzlich die Secrets `WA_TOKEN`, `WA_PHONE_ID`, `APP_SECRET` und `VERIFY_TOKEN` (frei wählbar) anlegen und den Workflow erneut starten. Bei Meta unter WhatsApp → Konfiguration → Webhook:

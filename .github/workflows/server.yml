@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['server/**', 'js/stand.js', '.github/workflows/server.yml']
+    paths: ['server/**', 'js/stand.js', 'js/anbieter.js', '.github/workflows/server.yml']
 
 permissions:
   contents: write
@@ -42,6 +42,8 @@ jobs:
       TWILIO_SID: ${{ secrets.TWILIO_SID }}
       TWILIO_TOKEN: ${{ secrets.TWILIO_TOKEN }}
       KUGEL_API_KEY: ${{ secrets.KUGEL_API_KEY }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      MOONSHOT_API_KEY: ${{ secrets.MOONSHOT_API_KEY }}
       WRANGLER_SEND_METRICS: 'false'
     steps:
       - uses: actions/checkout@v4
@@ -88,7 +90,8 @@ jobs:
         run: |
           jq -n --arg p "$APP_PASSWORT" --arg k "$ANTHROPIC_API_KEY" --arg wt "$WA_TOKEN" --arg wp "$WA_PHONE_ID" --arg as "$APP_SECRET" --arg vt "$VERIFY_TOKEN" \
             --arg ud "$UNIPILE_DSN" --arg uk "$UNIPILE_KEY" --arg ua "$UNIPILE_ACCOUNT_ID" --arg ts "$TWILIO_SID" --arg tt "$TWILIO_TOKEN" --arg kg "$KUGEL_API_KEY" \
-            '{APP_PASSWORT:$p, ANTHROPIC_API_KEY:$k, WA_TOKEN:$wt, WA_PHONE_ID:$wp, APP_SECRET:$as, VERIFY_TOKEN:$vt, UNIPILE_DSN:$ud, UNIPILE_KEY:$uk, UNIPILE_ACCOUNT_ID:$ua, TWILIO_SID:$ts, TWILIO_TOKEN:$tt, KUGEL_API_KEY:$kg} | with_entries(select(.value != ""))' > secrets.json
+            --arg oa "$OPENAI_API_KEY" --arg ms "$MOONSHOT_API_KEY" \
+            '{APP_PASSWORT:$p, ANTHROPIC_API_KEY:$k, WA_TOKEN:$wt, WA_PHONE_ID:$wp, APP_SECRET:$as, VERIFY_TOKEN:$vt, UNIPILE_DSN:$ud, UNIPILE_KEY:$uk, UNIPILE_ACCOUNT_ID:$ua, TWILIO_SID:$ts, TWILIO_TOKEN:$tt, KUGEL_API_KEY:$kg, OPENAI_API_KEY:$oa, MOONSHOT_API_KEY:$ms} | with_entries(select(.value != ""))' > secrets.json
           npx wrangler secret bulk secrets.json
           rm secrets.json
 
@@ -116,6 +119,12 @@ jobs:
           if [ "$code" = "200" ]; then echo "Stimme: OK, $(stat -c %s stimme.out) Bytes, Kopf: $(head -c 4 stimme.out)"
           else echo "::warning::Stimme antwortet mit $code: $(jq -c . stimme.out 2>/dev/null || head -c 300 stimme.out)"; fi
           rm -f stimme.out
+          curl -s "$URL/api/ki/modelle" -H "Authorization: Bearer $token" > ki.json || true
+          echo "KI-Anbieter: $(jq -c '{da, openai: (.openai.fehler // ((.openai.modelle // []) | length)), kimi: (.kimi.fehler // ((.kimi.modelle // []) | length))}' ki.json 2>/dev/null || head -c 300 ki.json)"
+          for m in gpt-6.2-astra gpt-6.2-sol gpt-6-luna kimi-k3 kimi-k2.6; do
+            if jq -e --arg m "$m" '[(.openai.modelle // [])[], (.kimi.modelle // [])[]] | index($m) != null' ki.json >/dev/null 2>&1; then echo "Modell $m: vorhanden"; else echo "Modell $m: nicht gelistet (Schlüssel fehlt oder ID anders)"; fi
+          done
+          rm -f ki.json
           curl -s -o /dev/null -X POST "$URL/api/logout" -H "Authorization: Bearer $token"
 
       - name: Server-Adresse in die App eintragen
