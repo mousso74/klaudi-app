@@ -1,0 +1,28 @@
+name: Datenbank prüfen (nur lesen)
+# Startet nur von Hand. Liest Zählwerte aus der klaudi-Datenbank, ändert nichts, gibt keine Inhalte aus.
+on:
+  workflow_dispatch:
+
+jobs:
+  pruefen:
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - name: Zählen
+        working-directory: server
+        run: |
+          q() { echo "== $1"; npx wrangler d1 execute klaudi --remote --json --command "$1" | jq -c '.[0].results'; }
+          q "SELECT s, geloescht, COUNT(*) n, MAX(t) letzte_aenderung, MAX(st) st FROM daten GROUP BY s, geloescht ORDER BY s, geloescht"
+          q "SELECT s, von, COUNT(*) n FROM daten WHERE geloescht = 1 GROUP BY s, von ORDER BY n DESC LIMIT 30"
+          q "SELECT s, geloescht, COUNT(*) n FROM daten WHERE t > (strftime('%s','now') - 3*3600) * 1000 GROUP BY s, geloescht"
+          q "SELECT geraet, datetime(seit/1000,'unixepoch') seit FROM sitzungen ORDER BY seit DESC LIMIT 15"
+          q "SELECT COUNT(*) n, MAX(st) st FROM daten"
+          echo "== Time Travel"; npx wrangler d1 time-travel info klaudi || true
