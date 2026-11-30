@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['server/**', '.github/workflows/server.yml']
+    paths: ['server/**', 'js/stand.js', '.github/workflows/server.yml']
 
 permissions:
   contents: write

@@ -275,3 +275,32 @@ test('Gmail-Eingang: Skript mit geheimem Link, Mails und Mailbox-Aufnahmen lande
   await json('/api/mailskript', { token: t, body: { neu: true } });
   assert.equal((await fetch(W.url + pfad, { method: 'POST', body: JSON.stringify({ nachrichten: [] }) })).status, 404);
 });
+
+test('Projektstand im Hintergrund (stündlich): nur Projekte mit neuen zugeordneten Nachrichten, Hand-Aussagen bleiben', async () => {
+  const t = await login();
+  const jetzt = new Date().toISOString();
+  await json('/api/sync', { token: t, body: { aenderungen: [
+    { s: 'projekte', id: 'p_st', t: Date.now(), obj: { id: 'p_st', name: 'Stand Haus', status: 'läuft', beteiligte: [], stand: { bis: '2026-01-01T00:00:00Z', zeit: '2026-01-01T00:00:00Z', punkte: [{ id: 'h1', thema: 'Stand Bau', text: 'Dach dicht.', vonHand: true, quellen: [] }] } } },
+    { s: 'projekte', id: 'p_ruhig', t: Date.now(), obj: { id: 'p_ruhig', name: 'Ruhig', status: 'läuft', beteiligte: [], stand: { bis: '2099-01-01T00:00:00Z', punkte: [] } } },
+    { s: 'eingang', id: 'e_st1', t: Date.now(), obj: { id: 'e_st1', richtung: 'ein', kanal: 'wa', von: 'Bauleiter', projektId: 'p_st', text: 'Estrich ist drin.', zeit: jetzt, status: 'abgelegt' } },
+    { s: 'eingang', id: 'e_st2', t: Date.now(), obj: { id: 'e_st2', richtung: 'ein', kanal: 'wa', von: 'X', projektId: 'p_st', text: 'unbestätigt', zeit: jetzt, status: 'vorgelegt' } }] } });
+  const vorher = A.claude.length;
+  A.claudeAntwort = b => { assert.ok(JSON.stringify(b.output_config).includes('punkte')); return { punkte: [{ thema: 'Stand Bau', text: 'Estrich eingebracht.', quellen: ['e_st1', 'fremd'], von_hand_id: '', widerspruch: false, hinweis: '' }] }; };
+  const lauf = async () => { const r = await fetch(W.url + '/__scheduled?cron=23+*+*+*+*'); assert.equal(r.status, 200); };
+  await lauf();
+  const t2 = await login('Leser');
+  const projektObj = async () => { let st = 0, d, alle = []; do { d = (await json('/api/sync?seit=' + st, { token: t2 })).d; alle = alle.concat(d.aenderungen); st = d.stand; } while (d.mehr); return alle.filter(z => z.id === 'p_st').at(-1).obj; };
+  let p; const t0 = Date.now();
+  do { p = await projektObj(); if (p.stand.punkte.length > 1) break; await new Promise(r => setTimeout(r, 200)); } while (Date.now() - t0 < 8000);
+  const neu = A.claude.slice(vorher);
+  assert.equal(neu.length, 1, 'nur das Projekt mit Neuem');
+  assert.match(JSON.stringify(neu[0].body), /Estrich ist drin/); assert.doesNotMatch(JSON.stringify(neu[0].body), /unbestätigt/);
+  assert.equal(neu[0].headers['x-api-key'], ANTHROPIC_KEY);
+  assert.deepEqual(p.stand.punkte.map(x => x.text), ['Estrich eingebracht.', 'Dach dicht.']);
+  assert.deepEqual(p.stand.punkte[0].quellen, ['e_st1']);
+  assert.ok(p.stand.bis >= jetzt.slice(0, 16));
+  // zweiter Lauf ohne Neues: kein Aufruf
+  await lauf(); await new Promise(r => setTimeout(r, 800));
+  assert.equal(A.claude.length, vorher + 1);
+  A.claudeAntwort = null;
+});

@@ -3,6 +3,10 @@ main = "src/index.js"
 compatibility_date = "2025-09-24"
 workers_dev = true
 
+# Stündlich den Projektstand fortschreiben
+[triggers]
+crons = ["23 * * * *"]
+
 [vars]
 GRAPH_VERSION = "v23.0"
 APP_ORIGIN = "https://mousso74.github.io"

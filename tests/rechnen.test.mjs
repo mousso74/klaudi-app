@@ -109,3 +109,89 @@ test('Absender-Vorschläge: Nummer sicher, WhatsApp-Name findet Mail-Kontakt, Su
   // höchstens max Treffer
   assert.equal(kontaktVorschlaege({}, kontakte, 'e', 2).length, 2);
 });
+
+test('Kontakte: mehrere Nummern, Sammeladressen, sichere und unsichere Doppelte, Vereinen', async () => {
+  const m = await import('../js/rechnen.js');
+  const cemMail = { id: 'k1', name: 'Cem Aydin', email: 'cem@fliesen-y.de', tel: '', erstellt: '2026-11-01' };
+  const cemWa = { id: 'k2', name: 'Cem', tel: '0170 5555555', firma: '', erstellt: '2026-11-20' };
+  const cemWa2 = { id: 'k3', name: 'C. Aydin', tel: '+491705555555', erstellt: '2026-11-25' };
+  const info1 = { id: 'k4', name: 'Hans Bau', email: 'info@bau.de' }, info2 = { id: 'k5', name: 'Grete Bau', email: 'info@bau.de' };
+  const thomas1 = { id: 'k6', name: 'Thomas Müller', firma: 'Elektro A' }, thomas2 = { id: 'k7', name: 'Dr. Thomas Müller', firma: 'Statik B' };
+  const zentral1 = { id: 'k8', name: 'Büro Berger', tel: '089 1234567' }, zentral2 = { id: 'k9', name: 'Berger Disposition', tel: '+49 89 1234567' };
+  assert.ok(m.istSammeladresse('info@bau.de')); assert.ok(m.istSammeladresse('Buero@x.de')); assert.ok(!m.istSammeladresse('cem@fliesen-y.de'));
+  assert.ok(m.istMobil('0170 5555555')); assert.ok(!m.istMobil('089 1234567'));
+  const paare = m.doppelteFinden([cemMail, cemWa, cemWa2, info1, info2, thomas1, thomas2, zentral1, zentral2]);
+  const art = (a, b) => paare.find(x => [x.a.id, x.b.id].sort().join() === [a, b].sort().join())?.art;
+  assert.equal(art('k2', 'k3'), 'sicher', 'gleiche Handynummer');
+  assert.equal(art('k4', 'k5'), undefined, 'Sammeladresse nie');
+  assert.equal(art('k8', 'k9'), undefined, 'Zentralnummer nie');
+  assert.equal(art('k6', 'k7'), 'name', 'gleicher Name nur als Vorschlag');
+  assert.equal(m.doppelteFinden([thomas1, thomas2], ['k6|k7']).length, 0, 'als verschieden markiert');
+  // Vereinen: Nummern und Adressen sammeln, älterer bleibt, vollständigerer Name
+  const [ziel, quelle] = m.zielVonPaar(cemWa2, cemWa);
+  assert.equal(ziel.id, 'k2');
+  let k = m.kontakteVereinen(ziel, quelle);
+  k = m.kontakteVereinen(cemMail, k);
+  assert.equal(k.id, 'k1'); assert.equal(k.name, 'Cem Aydin');
+  assert.deepEqual(m.nummernVon(k), ['+491705555555']); assert.deepEqual(m.adressenVon(k), ['cem@fliesen-y.de']);
+  assert.ok(m.hatNummer(k, '0170-5555555')); assert.deepEqual(k.vereint.sort(), ['k2', 'k3']);
+  // Beteiligte einmalig
+  assert.deepEqual(m.beteiligteEinmalig([{ kontaktId: 'a' }, { kontaktId: 'b', rolle: 'Elektro' }, { kontaktId: 'a', rolle: 'Fliesen' }]), [{ kontaktId: 'a', rolle: 'Fliesen' }, { kontaktId: 'b', rolle: 'Elektro' }]);
+});
+
+test('Zuordnung: Kurzname genannt, einziges aktives Projekt, Gewährleistung, mehrere Projekte, laufendes Gespräch, gesetztes Projekt', async () => {
+  const { regelZuordnung, kurznamenVorschlag, projekteImText } = await import('../js/rechnen.js');
+  assert.deepEqual(kurznamenVorschlag({ name: 'B12 Birkenstraße 12' }), ['B12', 'Birken']);
+  assert.deepEqual(kurznamenVorschlag({ name: 'Lindenstraße 5 Lena' }), ['Linden', 'Lena']);
+  const projekte = [
+    { id: 'b12', name: 'B12 Birkenstraße 12', status: 'läuft', beteiligte: [{ kontaktId: 'cem' }, { kontaktId: 'erika' }] },
+    { id: 'ost', name: 'Lindenstraße 5 Lena', status: 'läuft', beteiligte: [{ kontaktId: 'cem' }] },
+    { id: 'obb', name: 'Ahornweg 7', status: 'Gewährleistung', beteiligte: [{ kontaktId: 'erika' }] },
+    { id: 'alt', name: 'Altbau Lindenweg', status: 'abgeschlossen', beteiligte: [{ kontaktId: 'erika' }] },
+    { id: 'ta', name: 'Testhaus Alpha', status: 'läuft', beteiligte: [] }, { id: 'tb', name: 'Testhaus Beta', status: 'läuft', beteiligte: [] }];
+  const kontakte = [{ id: 'cem', name: 'Cem', tel: '0170 5555555', tels: ['089 777'] }, { id: 'erika', name: 'Erika', email: 'erika@x.de' }];
+  const d = { projekte, kontakte };
+  // ausdrücklich genannt (Kurzname), auch über eine zweite Nummer erkannt
+  let r = regelZuordnung({ tel: '089 777', text: 'Fliesen für Lena kommen Freitag' }, d);
+  assert.deepEqual([r.kontaktId, r.projektId, r.grund.at(-1)], ['cem', 'ost', 'Projekt genannt']);
+  // Erika: B12 aktiv, Ahornweg nur Gewährleistung, Altbau abgeschlossen → einziges aktives Projekt
+  r = regelZuordnung({ email: 'erika@x.de', text: 'Kabel liegt' }, d);
+  assert.equal(r.projektId, 'b12');
+  // Gewährleistung ausdrücklich genannt → zählt
+  r = regelZuordnung({ email: 'erika@x.de', text: 'Riss im Haus Ahornweg 7' }, d);
+  assert.equal(r.projektId, 'obb');
+  // Cem hat zwei aktive Projekte → offen, Kandidaten für die Rückfrage, laufendes Gespräch als Hinweis
+  const jetzt = new Date('2026-11-30T10:00:00Z');
+  const eingang = [{ id: 'x1', kontaktId: 'cem', projektId: 'b12', zeit: '2026-11-30T09:00:00Z', status: 'abgelegt' }];
+  r = regelZuordnung({ id: 'n', tel: '0170 5555555', text: 'passt, mach ich', zeit: jetzt.toISOString() }, { ...d, eingang });
+  assert.equal(r.projektId, ''); assert.deepEqual(r.kandidaten.sort(), ['b12', 'ost']); assert.deepEqual(r.gespraech, { projektId: 'b12', minuten: 60 });
+  // Gemeinsames Wort („Testhaus“) entscheidet nichts, eindeutiges schon
+  assert.deepEqual(projekteImText('Im Testhaus fehlt was', projekte).map(p => p.id), []);
+  assert.deepEqual(projekteImText('Testhaus Beta: Fenster', projekte).map(p => p.id), ['tb']);
+  // Auf der Projektseite gesprochen: gesetzt, außer ein anderes Projekt wird genannt
+  assert.equal(regelZuordnung({ text: 'Fenster bestellt' }, d, { gesetzt: 'tb' }).projektId, 'tb');
+  assert.equal(regelZuordnung({ text: 'Für B12: Fenster bestellt' }, d, { gesetzt: 'tb' }).projektId, 'b12');
+});
+
+test('Projektstand: nur zugeordnete Nachrichten, Fortschreiben, Hand-Aussagen bleiben, Quellen geprüft', async () => {
+  const { standEintraege, standVeraltet, standAnwenden, standAnfrage } = await import('../js/stand.js');
+  const p = { id: 'p1', name: 'B12', stand: { bis: '2026-11-29T00:00:00Z', zeit: '2026-11-29T00:00:00Z', punkte: [{ id: 'h1', thema: 'Stand Bau', text: 'Estrich trocknet bis 10.12.', vonHand: true, quellen: [] }, { id: 'a1', thema: 'Offene Punkte', text: 'Fliesen fehlen', quellen: ['e0'] }] } };
+  const eingang = [
+    { id: 'e0', projektId: 'p1', zeit: '2026-11-28T10:00:00Z', status: 'abgelegt' },
+    { id: 'e1', projektId: 'p1', zeit: '2026-11-30T08:00:00Z', status: 'abgelegt', text: 'Fliesen kommen Freitag' },
+    { id: 'e2', projektId: 'p1', zeit: '2026-11-30T09:00:00Z', status: 'vorgelegt', text: 'noch nicht bestätigt' },
+    { id: 'e3', projektId: 'p1', zeit: '2026-11-20T09:00:00Z', zugeordnet: '2026-11-30T09:30:00Z', zuordnungBestaetigt: true, status: 'nichtzugeordnet', text: 'alt, heute zugeordnet' },
+    { id: 'e4', projektId: 'p2', zeit: '2026-11-30T09:00:00Z', status: 'abgelegt' }];
+  assert.deepEqual(standEintraege(p, eingang).map(e => e.id), ['e3', 'e1']);
+  assert.ok(standVeraltet(p, eingang)); assert.ok(!standVeraltet({ ...p, stand: { ...p.stand, bis: '2026-12-01' } }, eingang));
+  const { user } = standAnfrage(p, { eintraege: standEintraege(p, eingang) });
+  assert.match(user, /"von_hand":true/); assert.match(user, /Fliesen kommen Freitag/); assert.doesNotMatch(user, /noch nicht bestätigt/);
+  // Claude lässt die Hand-Aussage weg und erfindet eine Quelle → Hand-Aussage kommt zurück, fremde Quelle fällt raus
+  let n = standAnwenden(p, { punkte: [{ thema: 'Offene Punkte', text: 'Fliesen kommen Freitag', quellen: ['e1', 'erfunden'], von_hand_id: '', widerspruch: false, hinweis: '' }] }, { eintraege: standEintraege(p, eingang), alleIds: eingang.map(e => e.id), jetzt: '2026-11-30T10:00:00Z' });
+  assert.deepEqual(n.stand.punkte.map(x => x.text), ['Fliesen kommen Freitag', 'Estrich trocknet bis 10.12.']);
+  assert.deepEqual(n.stand.punkte[0].quellen, ['e1']);
+  assert.equal(n.stand.bis, '2026-11-30T09:30:00Z'); assert.equal(n.stand.zeit, '2026-11-30T10:00:00Z');
+  // Widerspruch: Text bleibt, wird markiert
+  n = standAnwenden(p, { punkte: [{ thema: 'x', text: 'egal', quellen: [], von_hand_id: 'h1', widerspruch: true, hinweis: 'Estrich erst am 20.12. trocken' }] }, { eintraege: [], alleIds: [] });
+  assert.equal(n.stand.punkte[0].text, 'Estrich trocknet bis 10.12.'); assert.equal(n.stand.punkte[0].widerspruch, true); assert.match(n.stand.punkte[0].hinweis, /20\.12\./);
+});

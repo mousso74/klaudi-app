@@ -1,7 +1,8 @@
 // Claude-Anbindung. Der API-Schlüssel liegt nur auf dem Gerät (IndexedDB).
 import Anthropic from '../vendor/anthropic.mjs';
 import { isoTag, langDatum } from './hilfen.js';
-import { kalenderHilfe, vorlagePruefen } from './rechnen.js';
+import { kalenderHilfe, vorlagePruefen, kurznamen, nummernVon, adressenVon } from './rechnen.js';
+import { STAND_SCHEMA, standAnfrage, standAnwenden, standEintraege } from './stand.js';
 
 export const STANDARD_MODELL = 'claude-opus-5-5';
 
@@ -26,11 +27,11 @@ const leerKontakt = { type: 'object', additionalProperties: false, required: ['n
 
 const SCHEMA = {
   type: 'object', additionalProperties: false,
-  required: ['projekt_id', 'neues_projekt', 'kontakt_id', 'neuer_kontakt', 'sicherheit', 'rueckfrage', 'antwort_noetig', 'titel', 'zusammenfassung', 'chip', 'dringend', 'entwuerfe', 'termine', 'aufgaben', 'vermerke'],
+  required: ['projekt_id', 'neues_projekt', 'kontakt_id', 'neuer_kontakt', 'sicherheit', 'rueckfrage', 'antwort_noetig', 'titel', 'zusammenfassung', 'chip', 'dringend', 'entwuerfe', 'termine', 'aufgaben', 'aufgaben_erledigt', 'vermerke'],
   properties: {
     sicherheit: { type: 'number', description: 'Wie sicher die Zuordnung zu Projekt UND Kontakt ist, 0 bis 1. Ab 0,85 legt klaudi ohne Nachfrage ab.' },
     rueckfrage: { type: 'object', additionalProperties: false, required: ['frage', 'optionen'], description: 'Nur bei Sicherheit unter 0,85 und bekanntem Absender: genau EINE kurze Frage mit höchstens drei Antworten, sonst frage leer und optionen leer',
-      properties: { frage: { type: 'string' }, optionen: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['text', 'projekt_id'], properties: { text: { type: 'string', description: 'Ein bis drei Wörter, z.B. „Heizung“ oder „M93 Tiefgarage“' }, projekt_id: { type: 'string' } } } } } },
+      properties: { frage: { type: 'string' }, optionen: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['text', 'projekt_id'], properties: { text: { type: 'string', description: 'Ein bis drei Wörter, z.B. „Heizung“ oder „B12 Tiefgarage“' }, projekt_id: { type: 'string' } } } } } },
     antwort_noetig: { type: 'boolean', description: 'true nur, wenn der Absender eine Antwort, Entscheidung, Zusage oder einen Termin vom Chef erwartet' },
     projekt_id: { type: 'string', description: 'ID eines bestehenden Projekts oder leer' },
     neues_projekt: { type: 'object', additionalProperties: false, required: ['name', 'adresse'], properties: { name: { type: 'string' }, adresse: { type: 'string' } }, description: 'Nur füllen, wenn eindeutig ein neues Projekt entsteht, sonst leere Strings' },
@@ -44,6 +45,7 @@ const SCHEMA = {
       properties: { kontakt_id: { type: 'string' }, empfaenger: { type: 'string' }, kanal: { type: 'string', enum: ['wa', 'mail', 'tel'] }, betreff: { type: 'string' }, text: { type: 'string' } } } },
     termine: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['titel', 'datum', 'uhrzeit', 'dauer_min', 'notiz', 'ersetzt_termin_id', 'kontakt_id'],
       properties: { titel: { type: 'string' }, datum: { type: 'string', description: 'YYYY-MM-DD' }, uhrzeit: { type: 'string', description: 'HH:MM oder leer' }, dauer_min: { type: 'integer' }, notiz: { type: 'string' }, ersetzt_termin_id: { type: 'string', description: 'ID eines bestehenden Termins, der verschoben wird, sonst leer' }, kontakt_id: { type: 'string' } } } },
+    aufgaben_erledigt: { type: 'array', description: 'Offene Aufgaben (aus OFFENE AUFGABEN), die laut dieser Nachricht erledigt sind. Nur bei klarer Aussage, sonst leer.', items: { type: 'object', additionalProperties: false, required: ['aufgabe_id', 'grund'], properties: { aufgabe_id: { type: 'string' }, grund: { type: 'string', description: 'Kurz, z.B. „Erika: Kabel liegt“' } } } },
     aufgaben: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['text', 'faellig'], properties: { text: { type: 'string' }, faellig: { type: 'string', description: 'YYYY-MM-DD oder leer' } } } },
     vermerke: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['art', 'text'], properties: { art: { type: 'string', description: 'Änderung, Entscheidung, Mangel, Lieferung, Info' }, text: { type: 'string' } } } }
   }
@@ -56,6 +58,9 @@ Arbeitsprinzip: Vorlegen statt Eingabe. Du ordnest jeden Eingang (WhatsApp, E-Ma
 
 Regeln für die Zuordnung (die Zuordnung ist das Wichtigste, eine falsche Ablage schadet mehr als eine Rückfrage):
 - Kläre immer zwei Dinge: welche Person und welches Projekt bzw. Thema. Name allein reicht nicht.
+- Reihenfolge für das Projekt: (1) ausdrücklich genanntes Projekt (Name, Kurzname, Adresse) gilt; (2) hat der Absender genau ein aktives Projekt, gilt dieses; (3) hat er mehrere, entscheide nach Inhalt, Gewerk, offenen Aufgaben und Terminen und dem LAUFENDEN GESPRÄCH (eine kurze Antwort wie „passt, mach ich“ gehört zum Projekt des laufenden Gesprächs); (4) sonst Rückfrage nur mit den Projekten dieses Absenders.
+- Projekte mit Status Gewährleistung nur, wenn die Nachricht klar darauf passt (Adresse, Mangel dort, Projekt genannt).
+- Ein Kontakt kann mehrere Nummern und Adressen haben. Lege nie einen neuen Kontakt an, wenn ein bestehender mit gleichem oder sehr ähnlichem Namen passt: dann kontakt_id dieses Kontakts.
 - Ordne nur zu, wenn es aus Absender, Nummer, Adresse, Gewerk, Kommission oder Inhalt hervorgeht. Feste Treffer aus den Regeln (REGEL-TREFFER) gelten als gesetzt.
 - sicherheit ehrlich setzen: 0,85 oder mehr nur, wenn kein anderes Projekt ernsthaft in Frage kommt.
 - Bekannter Absender, aber unklar welches Projekt: rueckfrage mit genau einer Frage und den zwei bis drei wahrscheinlichsten Projekten.
@@ -91,10 +96,13 @@ function kontextText(daten) {
   const heute = new Date();
   const von = new Date(heute.getTime() - 7 * 864e5), bis = new Date(heute.getTime() + 45 * 864e5);
   const p = projekte.filter(x => x.status !== 'abgeschlossen').map(x => ({
-    id: x.id, name: x.name, adresse: x.adresse || '', status: x.status || '', regeln: x.regeln || '',
+    id: x.id, name: x.name, kurznamen: kurznamen(x), adresse: x.adresse || '', status: x.status || '', auftraggeber: x.auftraggeber || '', regeln: x.regeln || '',
     beteiligte: (x.beteiligte || []).map(b => ({ kontakt_id: b.kontaktId, name: kNach[b.kontaktId]?.name, rolle: b.rolle }))
   }));
-  const k = kontakte.map(x => ({ id: x.id, name: x.name, firma: x.firma || '', rolle: x.rolle || '', gewerk: x.gewerk || '', tel: x.tel ? 'ja' : 'nein', email: x.email ? 'ja' : 'nein' }));
+  const projVon = {};
+  for (const x of projekte.filter(x => x.status !== 'abgeschlossen')) for (const b of x.beteiligte || []) (projVon[b.kontaktId] ||= []).push(x.id);
+  const k = kontakte.map(x => ({ id: x.id, name: x.name, firma: x.firma || '', rolle: x.rolle || '', gewerk: x.gewerk || '', tel: nummernVon(x).length ? 'ja' : 'nein', email: adressenVon(x).length ? 'ja' : 'nein', projekte: projVon[x.id] || [] }));
+  const offeneA = (daten.aufgaben || []).filter(a => !a.erledigt).slice(0, 150).map(a => ({ id: a.id, text: a.text, projekt_id: a.projektId || '', faellig: a.faellig || '' }));
   const t = termine.filter(x => { const d = new Date(x.datum); return d >= von && d <= bis; })
     .sort((a, b) => (a.datum + a.uhrzeit).localeCompare(b.datum + b.uhrzeit))
     .map(x => ({ id: x.id, datum: x.datum, uhrzeit: x.uhrzeit, dauer_min: x.dauerMin, titel: x.titel, projekt_id: x.projektId, kontakt_id: x.kontaktId || '' }));
@@ -105,6 +113,9 @@ ${JSON.stringify(p)}
 
 KONTAKTE:
 ${JSON.stringify(k)}
+
+OFFENE AUFGABEN:
+${JSON.stringify(offeneA)}
 
 KALENDER (letzte 7 bis nächste 45 Tage):
 ${JSON.stringify(t)}
@@ -155,7 +166,7 @@ export async function ordnen(einst, daten, eingang) {
 
 NEUER EINGANG:
 Kanal: ${eingang.kanal}
-Absender: ${absender}${eingang.kontaktId ? ' (kontakt_id ' + eingang.kontaktId + ')' : ''}${eingang.tel ? ' · Nummer ' + eingang.tel : ''}${eingang.email ? ' · E-Mail ' + eingang.email : ''}${eingang.cc ? '\nCC: ' + eingang.cc : ''}${eingang.sprachnachricht ? '\n(Automatisch abgeschriebene Sprachaufnahme, Namen und Zahlen können verhört sein.)' : ''}${eingang.projektId ? '\nVom Chef bereits zugeordnetes Projekt: ' + eingang.projektId : ''}${eingang.regel?.grund?.length ? '\nREGEL-TREFFER: ' + eingang.regel.grund.join(', ') + (eingang.regel.kontaktId ? ' · kontakt_id ' + eingang.regel.kontaktId : '') + (eingang.regel.projektId ? ' · projekt_id ' + eingang.regel.projektId : '') : ''}
+Absender: ${absender}${eingang.kontaktId ? ' (kontakt_id ' + eingang.kontaktId + ')' : ''}${eingang.tel ? ' · Nummer ' + eingang.tel : ''}${eingang.email ? ' · E-Mail ' + eingang.email : ''}${eingang.cc ? '\nCC: ' + eingang.cc : ''}${eingang.sprachnachricht ? '\n(Automatisch abgeschriebene Sprachaufnahme, Namen und Zahlen können verhört sein.)' : ''}${eingang.projektId ? '\nVom Chef bereits zugeordnetes Projekt: ' + eingang.projektId : ''}${eingang.regel?.gespraech ? '\nLAUFENDES GESPRÄCH: letzte Nachricht mit diesem Kontakt vor ' + eingang.regel.gespraech.minuten + ' Min. gehörte zu projekt_id ' + eingang.regel.gespraech.projektId : ''}${eingang.regel?.kandidaten?.length > 1 ? '\nAKTIVE PROJEKTE DES ABSENDERS: ' + eingang.regel.kandidaten.join(', ') : ''}${eingang.regel?.grund?.length ? '\nREGEL-TREFFER: ' + eingang.regel.grund.join(', ') + (eingang.regel.kontaktId ? ' · kontakt_id ' + eingang.regel.kontaktId : '') + (eingang.regel.projektId ? ' · projekt_id ' + eingang.regel.projektId : '') : ''}
 Zeit: ${new Date(eingang.zeit).toLocaleString('de-DE')}
 ${eingang.fotos?.length ? eingang.fotos.length + ' Foto(s) angehängt.\n' : ''}Inhalt:
 """
@@ -167,6 +178,8 @@ ${eingang.text || '(kein Text)'}
     output_config: { effort: einst.effort || 'low', format: { type: 'json_schema', schema: SCHEMA } }
   });
   const v = JSON.parse(text);
+  const offenIds = new Set((daten.aufgaben || []).filter(a => !a.erledigt).map(a => a.id));
+  v.aufgaben_erledigt = (v.aufgaben_erledigt || []).filter(x => offenIds.has(x.aufgabe_id));
   if (!v.antwort_noetig && eingang.kanal !== 'memo') v.entwuerfe = (v.entwuerfe || []).filter(x => x.kanal === 'tel');
   return vorlagePruefen(v, daten.termine || []);
 }
@@ -200,7 +213,8 @@ function wissen(daten, budget = 160000) {
   return `NACHRICHTEN (neueste zuerst):\n${zeilen.join('\n')}\n\nVERMERKE:\n${JSON.stringify(vermerke)}\n\nAUFGABEN:\n${JSON.stringify(aufgaben)}`;
 }
 
-export async function sprechen(einst, daten, gesagt) {
+export async function sprechen(einst, daten, gesagt, { projektId = '' } = {}) {
+  const gesetzt = projektId && daten.projekte.find(p => p.id === projektId);
   const sys = systemPrompt(einst) + `
 
 Aufgabe jetzt: Der Chef hat per Sprache etwas zu dir gesagt. Entscheide, was er will:
@@ -208,13 +222,15 @@ Aufgabe jetzt: Der Chef hat per Sprache etwas zu dir gesagt. Entscheide, was er 
 - ablage: Er diktiert etwas zum Festhalten (Gesprächsnotiz, Zettel, Entscheidung). antwort: ein Satz, was du festhältst.
 - nachricht: Nur wenn er ausdrücklich verlangt, jemandem zu schreiben. Formuliere die Nachricht in seinem Stil. Kanal WhatsApp, wenn eine Nummer bekannt ist, sonst E-Mail.
 - termin: Nur wenn er ausdrücklich einen Termin oder eine Erinnerung verlangt. Datum aus der KALENDERHILFE. Ohne Dauer 60 Minuten.
-Nicht benötigte Felder leer lassen (leere Strings, 0).`;
+Nicht benötigte Felder leer lassen (leere Strings, 0).${gesetzt ? `
+Der Chef spricht gerade auf der Seite des Projekts „${gesetzt.name}“ (projekt_id ${gesetzt.id}). Es gilt als gesetzt: projekt_id = ${gesetzt.id}, außer er nennt ausdrücklich ein anderes Projekt.` : ''}`;
   const text = await anfrage(einst, {
     system: sys,
     messages: [{ role: 'user', content: `${kontextText(daten)}\n\n${wissen(daten)}\n\nDER CHEF SAGT:\n"""\n${gesagt}\n"""` }],
     output_config: { effort: einst.effort || 'low', format: { type: 'json_schema', schema: SPRECH_SCHEMA } }
   });
   const r = JSON.parse(text);
+  if (gesetzt && !r.projekt_id) r.projekt_id = gesetzt.id;
   if (r.art === 'termin') { const v = vorlagePruefen({ termine: [{ ...r.termin, ersetzt_termin_id: '' }] }, daten.termine || []); r.termin = v.termine[0]; r.warnungen = v.warnungen; }
   if (r.art === 'nachricht') r.warnungen = vorlagePruefen({ entwuerfe: [r.nachricht] }).warnungen;
   return r;
@@ -244,4 +260,12 @@ Anweisung des Chefs: ${anweisung}` }],
 export async function schluesselTesten(einst) {
   await anfrage(einst, { max_tokens: 2000, messages: [{ role: 'user', content: 'Antworte nur mit: ok' }], output_config: { effort: 'low' } });
   return true;
+}
+
+// Projektstand fortschreiben (gesammelt: beim Öffnen der Projektseite, wenn es Neues gibt)
+export async function standFortschreiben(einst, p, daten) {
+  const eintraege = standEintraege(p, daten.eingang || []);
+  const { system, user } = standAnfrage(p, { eintraege, kontakte: daten.kontakte, aufgaben: daten.aufgaben, termine: daten.termine, einst });
+  const text = await anfrage(einst, { system, messages: [{ role: 'user', content: user }], output_config: { effort: 'low', format: { type: 'json_schema', schema: STAND_SCHEMA } } });
+  return standAnwenden(p, JSON.parse(text), { eintraege, alleIds: (daten.eingang || []).filter(e => e.projektId === p.id).map(e => e.id) });
 }

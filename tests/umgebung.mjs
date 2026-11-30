@@ -70,7 +70,7 @@ export async function attrappe() {
 export async function worker(vars = {}) {
   const port = await freierPort();
   const persist = fs.mkdtempSync(path.join(os.tmpdir(), 'klaudi-d1-'));
-  const args = ['wrangler', 'dev', '--local', '--port', String(port), '--ip', '127.0.0.1', '--persist-to', persist, '--show-interactive-dev-session=false', '--log-level', 'warn',
+  const args = ['wrangler', 'dev', '--local', '--port', String(port), '--ip', '127.0.0.1', '--persist-to', persist, '--show-interactive-dev-session=false', '--log-level', 'warn', '--test-scheduled',
     ...Object.entries({ LANGSAM: '0', ...vars }).flatMap(([k, v]) => ['--var', `${k}:${v}`])];
   const kind = spawn('npx', args, { cwd: path.join(WURZEL, 'server'), env: { ...process.env, WRANGLER_SEND_METRICS: 'false', CI: '1' }, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
   let log = '';

@@ -13,6 +13,8 @@
 // Variablen (wrangler.toml): GRAPH_VERSION, APP_ORIGIN. Bindung: DB (D1)
 // Nur für Tests: ANTHROPIC_URL, GRAPH_URL (Ziel-Adressen), LANGSAM=0
 
+import { STAND_SCHEMA, standAnfrage, standAnwenden, standEintraege } from '../../js/stand.js';
+
 const TAG = 24 * 60 * 60 * 1000;
 const SITZUNG_TAGE = 400;
 const MAX_BILD = 4 * 1024 * 1024;
@@ -41,6 +43,8 @@ async function schema(env) {
 }
 
 export default {
+  // Stündlich: Projektstand für Projekte mit neuen zugeordneten Nachrichten fortschreiben
+  async scheduled(ev, env, ctx) { ctx.waitUntil(standLauf(env).catch(err => console.log('Stand-Lauf:', err?.message || err))); },
   async fetch(req, env) {
     const url = new URL(req.url);
     const herkunft = req.headers.get('Origin') || '';
@@ -735,4 +739,39 @@ export function nummer(tel) {
   let n = String(tel || '').replace(/[^\d+]/g, '');
   if (n.startsWith('+')) n = n.slice(1); else if (n.startsWith('00')) n = n.slice(2); else if (n.startsWith('0')) n = '49' + n.slice(1);
   return n;
+}
+
+// ---------- Projektstand im Hintergrund ----------
+async function alleObj(env, s, ab = 0) {
+  const { results = [] } = await env.DB.prepare('SELECT s, id, t, st, geloescht, obj, teile FROM daten WHERE s = ? AND geloescht = 0 AND t > ?').bind(s, ab).all();
+  return (await Promise.all(results.map(z => zeileLesen(env, z).then(e => e.obj).catch(() => null)))).filter(Boolean);
+}
+export async function standLauf(env, { max = 10 } = {}) {
+  if (!env.ANTHROPIC_API_KEY) return { aktualisiert: 0 };
+  await schema(env);
+  const projekte = (await alleObj(env, 'projekte')).filter(p => p.status !== 'abgeschlossen');
+  if (!projekte.length) return { aktualisiert: 0 };
+  // Nur Einträge laden, die seit dem ältesten Stand geschrieben wurden (ohne Stand: alle)
+  const aeltester = projekte.some(p => !p.stand?.bis) ? 0 : Math.min(...projekte.map(p => Date.parse(p.stand.bis) || 0)) - TAG;
+  const eingang = await alleObj(env, 'eingang', Math.max(0, aeltester));
+  const faellig = projekte.filter(p => standEintraege(p, eingang).length).slice(0, max);
+  if (!faellig.length) return { aktualisiert: 0 };
+  const [kontakte, aufgaben, termine, profil] = [await alleObj(env, 'kontakte'), await alleObj(env, 'aufgaben'), await alleObj(env, 'termine'), (await lesen(env, 'einstellungen', 'profil'))?.obj || {}];
+  let n = 0;
+  for (const p of faellig) {
+    const eintraege = standEintraege(p, eingang);
+    const { system, user } = standAnfrage(p, { eintraege, kontakte, aufgaben, termine, einst: profil });
+    const r = await fetch((env.ANTHROPIC_URL || 'https://api.anthropic.com') + '/v1/messages', { method: 'POST',
+      headers: { 'x-api-key': env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
+      body: JSON.stringify({ model: profil.modell || 'claude-opus-5-5', max_tokens: 8000, system, messages: [{ role: 'user', content: user }], output_config: { effort: 'low', format: { type: 'json_schema', schema: STAND_SCHEMA } } }) });
+    if (!r.ok) { console.log('Stand', p.id, r.status, (await r.text()).slice(0, 200)); continue; }
+    const d = await r.json();
+    if (d.stop_reason === 'refusal' || d.stop_reason === 'max_tokens') continue;
+    let antwort; try { antwort = JSON.parse((d.content || []).filter(b => b.type === 'text').map(b => b.text).join('')); } catch { continue; }
+    // Neueste Fassung des Projekts nehmen, nur den Stand ersetzen
+    const aktuell = (await lesen(env, 'projekte', p.id))?.obj; if (!aktuell) continue;
+    const neu = standAnwenden(aktuell, antwort, { eintraege, alleIds: eingang.filter(e => e.projektId === p.id).map(e => e.id), neueId: () => 's' + zufall(5) });
+    if (await schreiben(env, { s: 'projekte', id: p.id, t: Date.now(), obj: { ...aktuell, stand: neu.stand } }, 'server') !== false) n++;
+  }
+  return { aktualisiert: n };
 }

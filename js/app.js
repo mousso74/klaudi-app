@@ -1,12 +1,13 @@
 import { db, einstellungen, einstellungenSpeichern, neueId, exportieren, importieren } from './db.js';
-import { ordnen, ueberarbeiten, sprechen, schluesselTesten, fehlerText, STANDARD_MODELL, STANDARD_STIL } from './ki.js';
-import { regelZuordnung, zone, treffer, e164, kollisionen, kontaktVorschlaege, gleicheNummer } from './rechnen.js';
+import { ordnen, ueberarbeiten, sprechen, schluesselTesten, fehlerText, standFortschreiben, STANDARD_MODELL, STANDARD_STIL } from './ki.js';
+import { regelZuordnung, zone, treffer, e164, kollisionen, kontaktVorschlaege, gleicheNummer, nummernVon, adressenVon, hatNummer, hatAdresse, doppelteFinden, zielVonPaar, kontakteVereinen, kurznamen, kurznamenVorschlag, beteiligteEinmalig } from './rechnen.js';
+import { standVeraltet, zaehltFuerStand, STAND_THEMEN } from './stand.js';
 import { esc, KANAELE, ROLLEN, kuerzel, zeitKurz, isoTag, langDatum, wt, terminStart, sendeLink, bildVerkleinern, ics, dateiTeilenOderLaden, spracheStarten, vorlesen as vorlesenRoh, vorlesenStopp, liestVor, deutscheStimmen, stimmenLaden } from './hilfen.js';
 import { demoDaten } from './demo.js';
 import { vormerken, allesVormerken, anmelden, abgleichen, nehmen, lokalBehalten } from './sync.js';
 import { SERVER } from './config.js';
 
-const APP_VERSION = '1.8.0';
+const APP_VERSION = '1.9.0';
 const $ = s => document.querySelector(s);
 // Vorlesen mit der in den Einstellungen gewählten Stimme und dem Tempo dieses Geräts
 const vorlesen = (text, opt = {}) => vorlesenRoh(text, { stimme: S.einst.stimme || '', tempo: S.einst.tempo || 1, ...opt });
@@ -35,13 +36,41 @@ const inhalt = $('#inhalt');
 const S = {
   einst: {}, projekte: [], kontakte: [], eingang: [], termine: [], aufgaben: [],
   tab: 'projekte', ansicht: null, // {typ:'projekt'|'kontakt', id}
-  tagAuswahl: isoTag(new Date()), suche: '', laeuft: new Set(), archivAuf: false
+  tagAuswahl: isoTag(new Date()), suche: '', laeuft: new Set(), archivAuf: false, standLaeuft: new Set()
 };
 
 async function laden() {
   S.einst = await einstellungen();
   [S.projekte, S.kontakte, S.eingang, S.termine, S.aufgaben] = await Promise.all(
     ['projekte', 'kontakte', 'eingang', 'termine', 'aufgaben'].map(s => db.alle(s)));
+}
+// Aufräumen: jeder Kontakt nur einmal pro Projekt; sicher doppelte Kontakte (gleiche Handynummer/persönliche Adresse) zusammenführen
+async function aufraeumen() {
+  for (const p of S.projekte) {
+    const b = beteiligteEinmalig(p.beteiligte || []);
+    if (b.length !== (p.beteiligte || []).length) await speichern('projekte', { ...p, beteiligte: b });
+  }
+  for (let runde = 0; runde < 50; runde++) {
+    const paar = doppelteFinden(S.kontakte, S.einst.nichtDoppelt || []).find(x => x.art === 'sicher');
+    if (!paar) break;
+    const [ziel, quelle] = zielVonPaar(paar.a, paar.b);
+    await zusammenfuehren(ziel, quelle);
+  }
+}
+// Zwei Kontakte zu einem: Nummern, Adressen, Nachrichten, Termine und Projektbeteiligungen wandern auf ziel
+async function zusammenfuehren(ziel, quelle) {
+  const k = await speichern('kontakte', kontakteVereinen(ziel, quelle));
+  for (const e of S.eingang.filter(e => e.kontaktId === quelle.id)) await speichern('eingang', { ...e, kontaktId: k.id });
+  for (const e of S.eingang.filter(e => (e.vorlage?.entwuerfe || []).some(x => x.kontakt_id === quelle.id) || e.vorlage?.kontakt_id === quelle.id)) {
+    const v = { ...e.vorlage, kontakt_id: e.vorlage.kontakt_id === quelle.id ? k.id : e.vorlage.kontakt_id, entwuerfe: (e.vorlage.entwuerfe || []).map(x => x.kontakt_id === quelle.id ? { ...x, kontakt_id: k.id } : x) };
+    await speichern('eingang', { ...S.eingang.find(x => x.id === e.id), vorlage: v });
+  }
+  for (const t of S.termine.filter(t => t.kontaktId === quelle.id)) await speichern('termine', { ...t, kontaktId: k.id });
+  for (const p of S.projekte.filter(p => (p.beteiligte || []).some(b => b.kontaktId === quelle.id))) {
+    await speichern('projekte', { ...p, beteiligte: beteiligteEinmalig(p.beteiligte.map(b => b.kontaktId === quelle.id ? { ...b, kontaktId: k.id } : b)) });
+  }
+  await entfernen('kontakte', quelle.id);
+  return k;
 }
 const projekt = id => S.projekte.find(p => p.id === id);
 const kontakt = id => S.kontakte.find(k => k.id === id);
@@ -81,8 +110,13 @@ async function entfernen(sammlung, id) {
 // ---------- kleine UI-Helfer ----------
 let toastTimer;
 function toast(text, ms = 2600) {
-  const t = $('#toast'); t.textContent = text; t.hidden = false;
+  const t = $('#toast'); t.classList.remove('aktion'); t.textContent = text; t.hidden = false;
   clearTimeout(toastTimer); toastTimer = setTimeout(() => t.hidden = true, ms);
+}
+function toastAktion(text, knopf, fn, ms = 5000) {
+  const t = $('#toast'); t.innerHTML = `<span>${esc(text)}</span><button class="toast-knopf">${esc(knopf)}</button>`; t.hidden = false; t.classList.add('aktion');
+  t.querySelector('button').onclick = ev => { ev.stopPropagation(); t.hidden = true; t.classList.remove('aktion'); clearTimeout(toastTimer); fn(); };
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; t.classList.remove('aktion'); }, ms);
 }
 const ic = (id, cls = '') => `<svg class="${cls}"><use href="#${id}"/></svg>`;
 function avatar(name, kanal, cls = '') {
@@ -93,6 +127,7 @@ function avatar(name, kanal, cls = '') {
 let blattSchliessenCb = null;
 function blatt(html, { beiSchliessen } = {}) {
   $('#blatt-inhalt').innerHTML = html;
+  delete $('#blatt').dataset.projektAufgaben;
   $('#blatt').classList.remove('dunkel');
   $('#blatt').hidden = false;
   blattSchliessenCb = beiSchliessen || null;
@@ -168,7 +203,7 @@ function vorlageKarte(e) {
   } else if (offeneEntwuerfe.length > 1) {
     mitte = offeneEntwuerfe.map(x => `<div class="kz"><span>${esc(x.empfaenger)}</span><b>bereit</b></div>`).join('');
   } else {
-    mitte = [...(v.vermerke || []).map(x => [x.art, x.text]), ...(v.termine || []).map(x => ['Termin', `${x.titel} · ${x.datum.split('-').reverse().slice(0, 2).join('.')}. ${x.uhrzeit || ''}`])]
+    mitte = [...(v.aufgaben_erledigt || []).map(x => ['Erledigt?', S.aufgaben.find(a => a.id === x.aufgabe_id)?.text || x.grund]), ...(v.vermerke || []).map(x => [x.art, x.text]), ...(v.termine || []).map(x => ['Termin', `${x.titel} · ${x.datum.split('-').reverse().slice(0, 2).join('.')}. ${x.uhrzeit || ''}`])]
       .slice(0, 3).map(([a, b]) => `<div class="kz"><span>${esc(a)}</span><b>${esc(b)}</b></div>`).join('');
   }
   const kk = offeneEntwuerfe.length > 1 ? `${offeneEntwuerfe.length} Beteiligte betroffen` : offeneEntwuerfe.length ? 'Antwort liegt bereit' : 'Verstanden';
@@ -257,33 +292,122 @@ function renderProjekt(id) {
   setTimeout(() => gelesenMarkieren(neu.filter(e => e.status === 'abgelegt')), 1500);
   const heute = isoTag(new Date());
   const termine = S.termine.filter(t => t.projektId === id && t.datum >= heute).sort((a, b) => (a.datum + a.uhrzeit).localeCompare(b.datum + b.uhrzeit));
-  const aufg = S.aufgaben.filter(a => a.projektId === id).sort((a, b) => a.erledigt - b.erledigt);
-  const fotos = eintr.flatMap(e => e.fotos || []).slice(0, 9);
+  const offeneA = S.aufgaben.filter(a => a.projektId === id && !a.erledigt);
+  const bet = (p.beteiligte || []).map(b => ({ b, k: kontakt(b.kontaktId) })).filter(x => x.k);
+  // 1. Projektdefinition
   let h = `<button class="zurueck" data-a="zurueck">${ic('i-zurueck')}Projekte</button>
-    <div class="projektkopf"><span class="ordner gross">${ic('i-ordner')}</span><span class="txt"><b>${esc(p.name)}</b><small>${esc([p.status || 'läuft', p.adresse, p.notiz].filter(Boolean).join(' · '))}</small></span>
+    <div class="projektkopf"><span class="ordner gross">${ic('i-ordner')}</span><span class="txt"><b>${esc(p.name)}</b><small>${esc([p.status || 'läuft', p.adresse].filter(Boolean).join(' · '))}</small></span>
     <button class="knopf klein" data-a="projekt-bearbeiten" data-id="${id}">Bearbeiten</button></div>`;
-  if (p.regeln) h += `<div class="hinweis">${esc(p.regeln)}</div>`;
+  const def = [['Auftraggeber', p.auftraggeber], ['Art', p.art], ['Eckdaten', p.notiz], ['Kurznamen', kurznamen(p).join(', ')], ['Regeln', p.regeln]].filter(([, v]) => v);
+  if (def.length) h += `<div class="karte definition">${def.map(([k, v]) => `<div class="kz"><span>${k}</span><b>${esc(v)}</b></div>`).join('')}</div>`;
+  // 2. Aktueller Stand
+  const st = p.stand, laeuft = S.standLaeuft.has(id), veraltet = standVeraltet(p, S.eingang);
+  h += `<p class="label">Aktueller Stand${st?.zeit ? ` <small class="stand-zeit">vom ${esc(zeitKurz(st.zeit))}</small>` : ''}<button data-a="stand-neu" data-id="${id}">+ Eigene Aussage</button></p>`;
+  if (st?.punkte?.length) {
+    const themen = [...new Set([...STAND_THEMEN, ...st.punkte.map(x => x.thema)])].filter(t => st.punkte.some(x => x.thema === t));
+    h += `<div class="karte stand">${themen.map(t => `<p class="stand-thema">${esc(t)}</p>` + st.punkte.filter(x => x.thema === t).map(x =>
+      `<button class="stand-punkt${x.widerspruch ? ' widerspruch' : ''}" data-a="stand-punkt" data-id="${id}" data-p="${x.id}">${esc(x.text)}${x.vonHand ? ' <small class="hand">von dir</small>' : ''}${x.quellen?.length ? ` <small>${x.quellen.length} Quelle${x.quellen.length > 1 ? 'n' : ''}</small>` : ''}${x.widerspruch ? `<span class="hinweis warn">Neuere Nachricht: ${esc(x.hinweis || 'widerspricht')}</span>` : ''}</button>`).join('')).join('')}</div>`;
+  } else if (!laeuft) h += `<div class="leer">${eintr.some(e => zaehltFuerStand(e, id)) ? 'Noch kein Stand.' : 'Noch kein Stand. Sobald Nachrichten zu diesem Projekt abgelegt sind, fasst klaudi hier zusammen.'}</div>`;
+  if (laeuft) h += `<div class="denkt"><i></i>klaudi führt den Stand nach …</div>`;
+  else if (veraltet && !kiBereit()) h += `<p class="hinweis">Es gibt neue Nachrichten. Für den Stand bitte am Server anmelden.</p>`;
+  // 3. Kompakte Zeile
+  const naechster = termine[0];
+  h += `<button class="kompakt" data-a="projekt-aufgaben" data-id="${id}">${ic('i-haken')}<span>${offeneA.length ? offeneA.length + (offeneA.length === 1 ? ' offene Aufgabe' : ' offene Aufgaben') : 'Keine offenen Aufgaben'} · ${naechster ? 'nächster Termin ' + esc(terminKurz(naechster)) : 'kein Termin'}</span>${ic('i-pfeil')}</button>`;
+  // Neues zum Bestätigen
   if (neu.length) { h += `<p class="label">Neu</p>`; for (const e of neu) { h += eingangZeile(e); if (e.vorlage && e.status !== 'abgelegt') h += vorlageKarte(e); } }
-  if (fotos.length) h += `<p class="label">Fotos</p><div class="fotos">${fotos.map(f => `<img src="${f}" alt="">`).join('')}</div>`;
-  h += `<p class="label">Beteiligte <button data-a="beteiligt-neu" data-id="${id}">+ Hinzufügen</button></p>`;
-  if (!(p.beteiligte || []).length) h += `<div class="leer">Noch keine Beteiligten.</div>`;
-  for (const b of p.beteiligte || []) {
-    const k = kontakt(b.kontaktId); if (!k) continue;
-    h += `<button class="beteiligt" data-a="kontakt" data-id="${k.id}"><span class="av klein">${esc(kuerzel(k.name))}</span><span><b>${esc(k.name)}</b><small>${esc(b.rolle || k.rolle || '')}</small></span></button>`;
-  }
-  h += `<p class="label">Termine <button data-a="termin-neu" data-projekt="${id}">+ Termin</button></p>`;
-  h += termine.length ? termine.slice(0, 6).map(terminZeile).join('') : `<div class="leer">Keine anstehenden Termine.</div>`;
-  h += `<p class="label">Aufgaben <button data-a="aufgabe-neu" data-projekt="${id}">+ Aufgabe</button></p>`;
-  h += aufg.length ? aufg.map(a => `<button class="projekt" data-a="aufgabe-toggle" data-id="${a.id}"><span class="punkt ${a.erledigt ? '' : 'an'}"></span><span><b style="${a.erledigt ? 'text-decoration:line-through;color:var(--l)' : ''}">${esc(a.text)}</b>${a.faellig ? `<small>bis ${a.faellig.split('-').reverse().join('.')}</small>` : ''}</span></button>`).join('') : `<div class="leer">Keine offenen Aufgaben.</div>`;
-  if ((p.vermerke || []).length) {
-    h += `<p class="label">Vermerke</p><div class="verlauf">${p.vermerke.slice().reverse().map(v => `<div class="v"><b>${esc(v.art)}:</b> ${esc(v.text)}<small>${zeitKurz(v.zeit)}</small></div>`).join('')}</div>`;
-  }
-  h += `<p class="label">Verlauf</p>`;
-  h += eintr.length ? `<div class="verlauf">${eintr.map(e => {
-    const name = e.richtung === 'aus' ? 'Du an ' + (kontakt(e.kontaktId)?.name || e.von || '') : (kontakt(e.kontaktId)?.name || e.von || 'Notiz');
-    return `<button class="v" style="text-align:left" data-a="eingang" data-id="${e.id}"><b>${esc(name)}</b> · ${esc(KANAELE[e.kanal]?.name || '')}<small>${zeitKurz(e.zeit)} · ${esc((e.vorlage?.zusammenfassung || e.text || '').slice(0, 140))}</small></button>`;
-  }).join('')}</div>` : `<div class="leer">Noch nichts im Verlauf. Alles, was zu diesem Projekt reinkommt, landet hier von selbst.</div>`;
+  // 4. Eingeklappt: Verlauf und Beteiligte
+  const fotos = eintr.flatMap(e => e.fotos || []).slice(0, 9);
+  h += `<details class="klapp" data-klapp="verlauf"><summary>Verlauf (${eintr.length})</summary>
+    ${fotos.length ? `<div class="fotos">${fotos.map(f => `<img src="${f}" alt="">`).join('')}</div>` : ''}
+    ${(p.vermerke || []).length ? `<p class="label">Vermerke</p><div class="verlauf">${p.vermerke.slice().reverse().map(v => `<div class="v"><b>${esc(v.art)}:</b> ${esc(v.text)}<small>${zeitKurz(v.zeit)}</small></div>`).join('')}</div>` : ''}
+    ${eintr.length ? `<div class="verlauf">${eintr.map(e => {
+      const name = e.richtung === 'aus' ? 'Du an ' + (kontakt(e.kontaktId)?.name || e.von || '') : (kontakt(e.kontaktId)?.name || e.von || 'Notiz');
+      return `<button class="v" style="text-align:left" data-a="eingang" data-id="${e.id}"><b>${esc(name)}</b> · ${esc(KANAELE[e.kanal]?.name || '')}<small>${zeitKurz(e.zeit)} · ${esc((e.vorlage?.zusammenfassung || e.text || '').slice(0, 140))}</small></button>`;
+    }).join('')}</div>` : `<div class="leer">Noch nichts im Verlauf.</div>`}</details>
+    <details class="klapp" data-klapp="beteiligte"><summary>Beteiligte (${bet.length})</summary>
+    <div class="knoepfe"><button class="knopf klein" data-a="beteiligt-neu" data-id="${id}">+ Hinzufügen</button></div>
+    ${bet.map(({ b, k }) => `<button class="beteiligt" data-a="kontakt" data-id="${k.id}"><span class="av klein">${esc(kuerzel(k.name))}</span><span><b>${esc(k.name)}</b><small>${esc(b.rolle || k.rolle || '')}</small></span></button>`).join('') || '<div class="leer">Noch keine Beteiligten.</div>'}</details>`;
   inhalt.innerHTML = h;
+  for (const d of inhalt.querySelectorAll('details.klapp')) {
+    const k = 'klapp:' + id + ':' + d.dataset.klapp;
+    if (S[k]) d.open = true;
+    d.ontoggle = () => { S[k] = d.open; };
+  }
+  if (veraltet && kiBereit() && !laeuft) standNachfuehren(id);
+}
+const terminKurz = t => `${t.datum === isoTag(new Date()) ? 'heute' : wt(new Date(t.datum + 'T12:00:00')) + ' ' + t.datum.split('-').reverse().slice(0, 2).join('.') + '.'}${t.uhrzeit ? ' ' + t.uhrzeit : ''}`;
+
+// Projektstand fortschreiben (gesammelt: beim Öffnen, wenn es seit dem letzten Stand Neues gibt)
+async function standNachfuehren(id) {
+  const p = projekt(id); if (!p || S.standLaeuft.has(id)) return;
+  S.standLaeuft.add(id);
+  if (S.ansicht?.typ === 'projekt' && S.ansicht.id === id) renderProjekt(id);
+  try {
+    const neu = await standFortschreiben(S.einst, p, daten());
+    await speichern('projekte', { ...projekt(id), stand: neu.stand });
+  } catch (err) { toast('Stand: ' + fehlerText(err), 5000); }
+  S.standLaeuft.delete(id);
+  if (S.ansicht?.typ === 'projekt' && S.ansicht.id === id && $('#blatt').hidden) renderProjekt(id);
+}
+function standPunktBlatt(pid, punktId) {
+  const p = projekt(pid), x = p?.stand?.punkte?.find(y => y.id === punktId);
+  const neu = !x;
+  const quellen = (x?.quellen || []).map(q => S.eingang.find(e => e.id === q)).filter(Boolean);
+  blatt(kopfBlatt(neu ? 'Eigene Aussage' : x.thema) + `
+    ${x?.widerspruch ? `<div class="hinweis warn">Eine neuere Nachricht widerspricht: ${esc(x.hinweis || '')}</div>` : ''}
+    <label class="feld"><span>Thema</span><select id="sp-thema">${[...new Set([...STAND_THEMEN, x?.thema].filter(Boolean))].map(t => `<option ${t === (x?.thema || STAND_THEMEN[0]) ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></label>
+    <label class="feld"><span>Aussage</span><textarea id="sp-text" style="min-height:90px">${esc(x?.text || '')}</textarea><small>Was du hier schreibst, behält klaudi, bis eine neuere Nachricht klar widerspricht.</small></label>
+    <div class="knoepfe">${x?.widerspruch ? '<button class="knopf" id="sp-stimmt">Stimmt so</button>' : ''}<button class="knopf ja" id="sp-ok">Speichern</button></div>
+    ${quellen.length ? `<h3>Quelle${quellen.length > 1 ? 'n' : ''}</h3>` + quellen.map(e => eingangZeile(e, { chip: false })).join('') : neu ? '' : '<p class="hinweis">Ohne Quelle.</p>'}
+    ${neu ? '' : '<div class="knoepfe"><button class="knopf klein" id="sp-weg" style="color:var(--o-tief)">Aussage entfernen</button></div>'}`);
+  const sichern = async aend => {
+    const akt = projekt(pid), punkte = (akt.stand?.punkte || []).slice();
+    const i = punkte.findIndex(y => y.id === punktId);
+    if (aend === null) punkte.splice(i, 1);
+    else if (i >= 0) punkte[i] = { ...punkte[i], ...aend }; else punkte.push({ id: neueId('s'), quellen: [], ...aend });
+    await speichern('projekte', { ...akt, stand: { ...(akt.stand || { bis: '' }), punkte, zeit: akt.stand?.zeit || new Date().toISOString() } });
+    blattZu(); render();
+  };
+  $('#sp-ok').onclick = () => { const t = $('#sp-text').value.trim(); if (!t) return toast('Bitte eine Aussage eingeben.'); sichern({ text: t, thema: $('#sp-thema').value, vonHand: true, widerspruch: false, hinweis: '' }); };
+  if ($('#sp-stimmt')) $('#sp-stimmt').onclick = () => sichern({ widerspruch: false, hinweis: '', vonHand: true });
+  if ($('#sp-weg')) $('#sp-weg').onclick = () => sichern(null);
+}
+
+// Aufgaben und Termine eines Projekts (hinter der kompakten Zeile)
+function projektAufgabenBlatt(pid) {
+  const p = projekt(pid); if (!p) return;
+  const heute = isoTag(new Date());
+  const offenA = S.aufgaben.filter(a => a.projektId === pid && !a.erledigt).sort((a, b) => (a.faellig || '9').localeCompare(b.faellig || '9'));
+  const erledigtA = S.aufgaben.filter(a => a.projektId === pid && a.erledigt);
+  const termine = S.termine.filter(t => t.projektId === pid && t.datum >= heute).sort((a, b) => (a.datum + a.uhrzeit).localeCompare(b.datum + b.uhrzeit));
+  blatt(kopfBlatt(p.name) + `
+    <p class="label">Offene Aufgaben <button data-a="aufgabe-neu" data-projekt="${pid}">+ Aufgabe</button></p>
+    ${offenA.map(aufgabeZeile).join('') || '<div class="leer">Keine offenen Aufgaben.</div>'}
+    ${erledigtA.length ? `<details class="klapp"><summary>Erledigt (${erledigtA.length})</summary>${erledigtA.map(aufgabeZeile).join('')}</details>` : ''}
+    <p class="label">Termine <button data-a="termin-neu" data-projekt="${pid}">+ Termin</button></p>
+    ${termine.map(terminZeile).join('') || '<div class="leer">Keine anstehenden Termine.</div>'}`);
+  $('#blatt').dataset.projektAufgaben = pid;
+}
+const aufgabeZeile = a => `<button class="projekt aufgabe" data-a="aufgabe" data-id="${a.id}"><span class="punkt ${a.erledigt ? '' : 'an'}"></span><span><b style="${a.erledigt ? 'text-decoration:line-through;color:var(--l)' : ''}">${esc(a.text)}</b><small>${esc([S.ansicht?.typ === 'projekt' ? '' : projekt(a.projektId)?.name, a.faellig ? 'bis ' + a.faellig.split('-').reverse().join('.') : ''].filter(Boolean).join(' · '))}</small></span></button>`;
+function aufgabeBlatt(id) {
+  const a = S.aufgaben.find(x => x.id === id); if (!a) return;
+  const quelle = a.quelle && S.eingang.find(e => e.id === a.quelle);
+  const zurueck = $('#blatt').dataset.projektAufgaben;
+  blatt(kopfBlatt('Aufgabe') + `<div class="karte"><b class="kt">${esc(a.text)}</b>
+      ${a.faellig ? `<div class="kz"><span>Fällig</span><b>${a.faellig.split('-').reverse().join('.')}</b></div>` : ''}
+      ${projekt(a.projektId) ? `<div class="kz"><span>Projekt</span><b>${esc(projekt(a.projektId).name)}</b></div>` : ''}
+      ${a.erledigt ? `<p class="erledigt">${ic('i-haken')}Erledigt${a.erledigtAm ? ' ' + zeitKurz(a.erledigtAm) : ''}</p>` : ''}</div>
+    ${quelle ? '<h3>Aus der Nachricht</h3>' + eingangZeile(quelle, { chip: false }) : ''}
+    <div class="knoepfe">${a.erledigt ? '<button class="knopf" id="au-auf">Wieder öffnen</button>' : '<button class="knopf ja dunkel" id="au-ok">Erledigt</button>'}</div>
+    <div class="knoepfe"><button class="knopf klein" id="au-weg" style="color:var(--o-tief)">Aufgabe löschen</button></div>`);
+  const nachher = () => { blattZu(); render(); if (zurueck) projektAufgabenBlatt(zurueck); };
+  if ($('#au-ok')) $('#au-ok').onclick = async () => {
+    await speichern('aufgaben', { ...a, erledigt: true, erledigtAm: new Date().toISOString() });
+    nachher();
+    toastAktion('Erledigt: ' + a.text.slice(0, 40), 'Rückgängig', async () => { await speichern('aufgaben', { ...S.aufgaben.find(x => x.id === id), erledigt: false, erledigtAm: '' }); render(); if ($('#blatt').dataset.projektAufgaben === zurueck && zurueck) projektAufgabenBlatt(zurueck); });
+  };
+  if ($('#au-auf')) $('#au-auf').onclick = async () => { await speichern('aufgaben', { ...a, erledigt: false, erledigtAm: '' }); nachher(); };
+  $('#au-weg').onclick = async () => { if (!confirm('Diese Aufgabe löschen?')) return; await entfernen('aufgaben', id); nachher(); };
 }
 
 function terminZeile(t) {
@@ -294,8 +418,10 @@ function terminZeile(t) {
 
 function renderKontakte() {
   const q = S.suche.trim().toLowerCase();
-  const liste = S.kontakte.filter(k => !q || [k.name, k.firma, k.rolle, k.gewerk].join(' ').toLowerCase().includes(q)).sort((a, b) => a.name.localeCompare(b.name, 'de'));
+  const liste = S.kontakte.filter(k => !q || treffer(q, [k.name, k.firma, k.rolle, k.gewerk, ...nummernVon(k), ...adressenVon(k)])).sort((a, b) => a.name.localeCompare(b.name, 'de'));
+  const doppelt = doppelteFinden(S.kontakte, S.einst.nichtDoppelt || []);
   let h = `<label class="suche">${ic('i-such')}<input id="suche" placeholder="Name, Firma oder Gewerk" value="${esc(S.suche)}"></label>
+    ${doppelt.length ? `<button class="plist nz" data-a="doppelte"><span class="ordner">${ic('i-person')}</span><span class="txt"><b>Mögliche Doppelte</b><small>Prüfen und zusammenführen</small></span><span class="anz neu">${doppelt.length}</span></button>` : ''}
     <p class="label">${liste.length} Kontakte <button data-a="kontakt-neu">+ Neu</button></p>`;
   if (!liste.length) h += `<div class="leer">Keine Kontakte. Kontakte entstehen von selbst, wenn klaudi einen neuen Absender erkennt.</div>`;
   for (const k of liste) {
@@ -320,6 +446,8 @@ function renderKontakt(id) {
       <a class="${tel ? '' : 'aus'}" href="${tel ? sendeLink('wa', k, '') : '#'}" target="_blank" rel="noopener">${ic('i-wa')}WhatsApp</a>
       <a class="${k.email ? '' : 'aus'}" href="mailto:${esc(k.email || '')}">${ic('i-mail')}E-Mail</a>
     </div>`;
+  const weitere = [...nummernVon(k).slice(k.tel ? 1 : 0), ...adressenVon(k).slice(k.email ? 1 : 0)];
+  if (weitere.length) h += `<p class="hinweis">Auch: ${weitere.map(esc).join(' · ')}</p>`;
   if (k.notiz) h += `<div class="hinweis">${esc(k.notiz)}</div>`;
   h += `<p class="label">Projekte</p>`;
   h += projekte.length ? projekte.map(p => {
@@ -345,7 +473,7 @@ function renderKalender() {
   h += `<div class="knoepfe"><button class="knopf" data-a="termin-neu">${ic('i-plus')}Termin</button>${verbunden() ? `<button class="knopf" data-a="kal-abo">${ic('i-kal')}${S.einst.kalenderAbo ? 'Kalender-Abo' : 'iPhone-Kalender abonnieren'}</button>` : amTag.length ? `<button class="knopf" data-a="tag-ics">${ic('i-kal')}In iPhone-Kalender</button>` : ''}</div>`;
   const offeneA = S.aufgaben.filter(a => !a.erledigt).sort((a, b) => (a.faellig || '9').localeCompare(b.faellig || '9'));
   if (offeneA.length) {
-    h += `<p class="label">Offene Aufgaben</p>` + offeneA.slice(0, 12).map(a => `<button class="projekt" data-a="aufgabe-toggle" data-id="${a.id}"><span class="punkt an"></span><span><b>${esc(a.text)}</b><small>${esc([projekt(a.projektId)?.name, a.faellig ? 'bis ' + a.faellig.split('-').reverse().join('.') : ''].filter(Boolean).join(' · '))}</small></span></button>`).join('');
+    h += `<p class="label">Offene Aufgaben</p>` + offeneA.slice(0, 12).map(aufgabeZeile).join('');
   }
   inhalt.innerHTML = h;
 }
@@ -415,6 +543,14 @@ function zeigeEingang(id) {
           ${t.uebernommen ? `<p class="erledigt">${ic('i-haken')}Im Kalender</p>` : `<div class="knoepfe"><button class="knopf" data-a="vt-ics" data-i="${i}">${ic('i-kal')}iPhone-Kalender</button><button class="knopf ja" data-a="vt-ok" data-i="${i}">Übernehmen</button></div>`}</div>`;
       });
     }
+    if ((v.aufgaben_erledigt || []).length) {
+      h += `<h3>Erledigt?</h3>`;
+      v.aufgaben_erledigt.forEach((x, i) => {
+        const a = S.aufgaben.find(y => y.id === x.aufgabe_id); if (!a) return;
+        h += `<div class="karte" style="margin-bottom:8px"><b class="kt">${esc(a.text)}</b><div class="kz"><span>Laut Nachricht</span><b>${esc(x.grund)}</b></div>
+          ${x.uebernommen || a.erledigt ? `<p class="erledigt">${ic('i-haken')}Abgehakt</p>` : `<div class="knoepfe"><button class="knopf ja" data-a="ve-ok" data-i="${i}">Abhaken</button></div>`}</div>`;
+      });
+    }
     if ((v.aufgaben || []).length) {
       h += `<h3>Aufgaben</h3><div class="karte">${v.aufgaben.map(a => `<div class="kz"><span>${a.faellig ? 'bis ' + a.faellig.split('-').reverse().join('.') : 'offen'}</span><b>${esc(a.text)}</b></div>`).join('')}</div>`;
     }
@@ -433,8 +569,10 @@ function zeigeEingang(id) {
 function absenderStart(e, v) {
   if (kontakt(e.kontaktId)) return e.kontaktId;
   if (v?.kontakt_id && kontakt(v.kontakt_id)) return v.kontakt_id;
-  return v?.neuer_kontakt?.name ? '__neu' : '';
+  // Ähnlicher Kontakt vorhanden: nicht still neu anlegen, sondern Vorschläge zeigen
+  return v?.neuer_kontakt?.name && !aehnlicherKontakt(e) ? '__neu' : '';
 }
+const aehnlicherKontakt = e => !e.kontaktId && kontaktVorschlaege({ ...e, waName: e.waName || e.vorlage?.neuer_kontakt?.name || '' }, S.kontakte).length > 0;
 const nameAusWa = e => [e.waName, e.von].find(x => x && !/^[+\d\s()-]+$/.test(x)) || '';
 function absenderZeichnen(e, q = '') {
   const box = $('#z-k-box'); if (!box) return;
@@ -478,15 +616,20 @@ async function zuordnungAnwenden(e, { ausBlatt = true, bestaetigt = true } = {})
     const feld = id => ausBlatt && $(id) ? $(id).value.trim() : null;
     const n = v.neuer_kontakt || {};
     const name = feld('#z-nk-name') ?? n.name ?? '';
-    const k = name || nameAusWa(e) || e.tel ? await speichern('kontakte', { id: neueId('k'), name: name || nameAusWa(e) || e.tel, firma: feld('#z-nk-firma') ?? n.firma ?? '', rolle: feld('#z-nk-rolle') ?? n.rolle ?? '',
+    const tel = feld('#z-nk-tel') ?? (n.tel || e.tel || ''), mail = feld('#z-nk-email') ?? (n.email || e.email || '');
+    // Gibt es den Kontakt mit dieser Nummer/Adresse schon, keinen zweiten anlegen
+    const schon = S.kontakte.find(k => hatNummer(k, tel)) || S.kontakte.find(k => hatAdresse(k, mail));
+    const k = schon ? schon : name || nameAusWa(e) || e.tel ? await speichern('kontakte', { id: neueId('k'), name: name || nameAusWa(e) || e.tel, firma: feld('#z-nk-firma') ?? n.firma ?? '', rolle: feld('#z-nk-rolle') ?? n.rolle ?? '',
       tel: feld('#z-nk-tel') ?? (n.tel || e.tel || ''), email: feld('#z-nk-email') ?? (n.email || e.email || ''), erstellt: new Date().toISOString() }) : null;
     kid = k?.id || '';
   }
   const kk = kontakt(kid);
-  if (kk && ((e.tel && !kk.tel) || (e.email && !kk.email))) {
-    if (e.tel && !kk.tel) kk.tel = e.tel;
-    if (e.email && !kk.email) kk.email = e.email;
-    await speichern('kontakte', kk);
+  // Neue Nummer/Adresse beim Kontakt ergänzen (weitere Nummern statt überschreiben)
+  if (kk && ((e.tel && !hatNummer(kk, e.tel)) || (e.email && !hatAdresse(kk, e.email)))) {
+    const neu = { ...kk };
+    if (e.tel && !hatNummer(kk, e.tel)) { if (!neu.tel) neu.tel = e.tel; else neu.tels = [...(neu.tels || []), e.tel]; }
+    if (e.email && !hatAdresse(kk, e.email)) { if (!neu.email) neu.email = e.email; else neu.emails = [...(neu.emails || []), e.email]; }
+    await speichern('kontakte', neu);
   }
   if (kk && e.tel) for (const x of S.eingang) if (x !== e && !x.kontaktId && x.richtung !== 'aus' && gleicheNummer(x.tel, e.tel)) { x.kontaktId = kk.id; await speichern('eingang', x); }
   if (pid === '__frei') {
@@ -498,14 +641,23 @@ async function zuordnungAnwenden(e, { ausBlatt = true, bestaetigt = true } = {})
     const p = await speichern('projekte', { id: neueId('p'), name: n.name, adresse: n.adresse, status: 'läuft', beteiligte: [], vermerke: [], erstellt: new Date().toISOString() });
     pid = p.id;
   }
+  if (pid && pid !== e.projektId) e.zugeordnet = new Date().toISOString();
   e.projektId = pid; e.kontaktId = kid;
   if (bestaetigt && pid) e.zuordnungBestaetigt = true; // gilt ab der nächsten Nachricht (aisisto: Entscheidungen merken)
   // Absender automatisch als Beteiligten ins Projekt
   const p = projekt(pid);
   if (p && kid && !(p.beteiligte || []).some(b => b.kontaktId === kid)) {
-    p.beteiligte = [...(p.beteiligte || []), { kontaktId: kid, rolle: kontakt(kid)?.gewerk || kontakt(kid)?.rolle || '' }];
-    await speichern('projekte', p);
+    await speichern('projekte', { ...p, beteiligte: beteiligteEinmalig([...(p.beteiligte || []), { kontaktId: kid, rolle: kontakt(kid)?.gewerk || kontakt(kid)?.rolle || '' }]) });
   }
+  await speichern('eingang', e);
+}
+
+// Von klaudi vorgeschlagen: Aufgabe laut Nachricht erledigt (nur mit Freigabe)
+async function aufgabeErledigtUebernehmen(e, i) {
+  const x = e.vorlage.aufgaben_erledigt[i]; if (x.uebernommen) return;
+  const a = S.aufgaben.find(y => y.id === x.aufgabe_id);
+  if (a && !a.erledigt) await speichern('aufgaben', { ...a, erledigt: true, erledigtAm: new Date().toISOString(), erledigtDurch: e.id });
+  x.uebernommen = true;
   await speichern('eingang', e);
 }
 
@@ -527,6 +679,7 @@ async function allesUebernehmen(e, opt = {}) {
       for (const a of v.aufgaben || []) await speichern('aufgaben', { id: neueId('a'), projektId: e.projektId, text: a.text, faellig: a.faellig, erledigt: false, quelle: e.id });
       v.aufgabenUebernommen = true;
     }
+    for (let i = 0; i < (v.aufgaben_erledigt || []).length; i++) await aufgabeErledigtUebernehmen(e, i);
     const p = projekt(e.projektId);
     if (p && !v.vermerkeUebernommen && (v.vermerke || []).length) {
       p.vermerke = [...(p.vermerke || []), ...v.vermerke.map(x => ({ ...x, zeit: e.zeit, quelle: e.id }))];
@@ -587,6 +740,7 @@ async function schnellBestaetigen(id) {
   const e = S.eingang.find(x => x.id === id); if (!e?.vorlage) return;
   const offeneE = e.vorlage.entwuerfe.map((x, i) => [x, i]).filter(([x]) => !x.gesendet);
   if (offeneE.length > 1) return zeigeEingang(id);
+  if (e.vorlage.neuer_kontakt?.name && aehnlicherKontakt(e)) { zeigeEingang(id); return toast('Gibt es den Absender schon? Bitte unter Absender wählen.', 4000); }
   if (offeneE.length === 1) await entwurfSenden(e, offeneE[0][1]);
   else { await allesUebernehmen(e, { ausBlatt: false }); toast(projekt(e.projektId) ? 'Abgelegt in ' + projekt(e.projektId).name + '.' : 'Abgelegt.'); }
   render();
@@ -608,8 +762,10 @@ async function einordnen(e) {
     if (e.projektId || e.regel.projektId) sicher = Math.max(sicher, 0.9);
     const z = pid ? zone(sicher) : 'unklar';
     const eigen = ['memo', 'notiz', 'foto'].includes(e.kanal);
-    const zuTun = (v.entwuerfe || []).length || (v.termine || []).length || (v.aufgaben || []).length;
-    const optionen = (v.rueckfrage?.optionen || []).filter(o => projekt(o.projekt_id));
+    const zuTun = (v.entwuerfe || []).length || (v.termine || []).length || (v.aufgaben || []).length || (v.aufgaben_erledigt || []).length;
+    // Rückfrage nur mit den Projekten dieses Absenders, wenn er an mehreren beteiligt ist
+    const kand = e.kontaktId ? e.regel.kandidaten || [] : [];
+    const optionen = (v.rueckfrage?.optionen || []).filter(o => projekt(o.projekt_id) && (kand.length < 2 || kand.includes(o.projekt_id)));
     if (z === 'sicher' && (e.kontaktId || eigen)) {
       e.projektId = pid;
       if (zuTun) e.status = 'vorgelegt';
@@ -648,8 +804,12 @@ async function rueckfrageAntwort(e, pid) {
 // ---------- Sprech-Knopf: fragen, festhalten, schreiben oder eintragen lassen ----------
 function sprechModus({ start = '' } = {}) {
   vorlesenStopp();
+  // Auf einer Projektseite gilt das Projekt als gesetzt, solange nichts anderes genannt wird; sichtbar, damit man es nicht vergisst
+  let gesetzt = S.ansicht?.typ === 'projekt' && projekt(S.ansicht.id) ? S.ansicht.id : '';
+  const gp = projekt(gesetzt);
   blatt(`<div class="zuhoeren">
     <p class="zh-kopf">${ic('i-mic')}Ich höre zu</p>
+    ${gp ? `<p class="zh-gilt" id="zh-gilt">${ic('i-ordner')}<span>Gilt für: <b>${esc(gp.name)}</b></span><button id="zh-gilt-weg" aria-label="Projekt nicht setzen">${ic('i-x')}</button></p>` : ''}
     <p class="zh-hinweis">Frag etwas („Was hat Berger zur Tür gesagt?“), halte etwas fest oder sag, wem klaudi schreiben oder was es eintragen soll.</p>
     <textarea id="zh-text" placeholder="Sprechen oder tippen">${esc(start)}</textarea>
     <p id="zh-info" class="zh-hinweis" hidden></p>
@@ -659,25 +819,27 @@ function sprechModus({ start = '' } = {}) {
   const feld = $('#zh-text');
   erkennung = spracheStarten({ beiText: t => feld.value = t, beiEnde: () => { erkennung = null; }, beiFehler: () => { erkennung = null; const i = $('#zh-info'); if (i) { i.hidden = false; i.textContent = 'Nutze das Mikrofon der iPhone-Tastatur.'; } feld.focus(); } });
   if (!erkennung) { const i = $('#zh-info'); i.hidden = false; i.textContent = 'Tipp ins Feld und nutze das Mikrofon der iPhone-Tastatur.'; feld.focus(); }
+  if ($('#zh-gilt-weg')) $('#zh-gilt-weg').onclick = () => { gesetzt = ''; $('#zh-gilt').remove(); };
   $('#zh-fertig').onclick = async () => {
     erkennung?.stop(); erkennung = null;
     const gesagt = feld.value.trim(); if (!gesagt) return blattZu();
     if (!kiBereit()) {
       blattZu();
-      const e = { id: neueId('e'), richtung: 'ein', kanal: 'memo', von: '', kontaktId: '', projektId: '', text: gesagt, fotos: [], zeit: new Date().toISOString(), status: 'neu' };
+      const e = { id: neueId('e'), richtung: 'ein', kanal: 'memo', von: '', kontaktId: '', projektId: gesetzt, text: gesagt, fotos: [], zeit: new Date().toISOString(), status: 'neu' };
       await speichern('eingang', e); render(); return toast('Gespeichert. Für Antworten bitte am Server anmelden.');
     }
     $('#zh-fertig').disabled = true; $('#zh-fertig').innerHTML = '<span class="denkt" style="padding:0"><i></i></span>';
-    try { sprechErgebnis(gesagt, await sprechen(S.einst, daten(), gesagt)); }
+    try { sprechErgebnis(gesagt, await sprechen(S.einst, daten(), gesagt, { projektId: gesetzt }), gesetzt); }
     catch (err) { toast(fehlerText(err), 5000); $('#zh-fertig').disabled = false; $('#zh-fertig').textContent = 'Fertig'; }
   };
 }
 
-function sprechErgebnis(gesagt, r) {
+function sprechErgebnis(gesagt, r, gesetzt = '') {
   const oben = `<p class="gesagt">„${esc(gesagt)}“</p>`;
+  if (!projekt(r.projekt_id) && projekt(gesetzt)) r.projekt_id = gesetzt;
   if (r.art === 'ablage') {
     blattZu();
-    const e = { id: neueId('e'), richtung: 'ein', kanal: 'memo', von: '', kontaktId: '', projektId: projekt(r.projekt_id) ? r.projekt_id : '', text: gesagt, fotos: [], zeit: new Date().toISOString(), status: 'neu' };
+    const e = { id: neueId('e'), richtung: 'ein', kanal: 'memo', von: '', kontaktId: kontakt(r.kontakt_id) ? r.kontakt_id : '', projektId: projekt(r.projekt_id) ? r.projekt_id : '', text: gesagt, fotos: [], zeit: new Date().toISOString(), status: 'neu' };
     speichern('eingang', e).then(() => { render(); einordnen(e); });
     return toast('Festgehalten. klaudi ordnet zu.');
   }
@@ -792,16 +954,20 @@ function erfassen({ kanal = 'memo', text = '', von = '', sofortSprechen = false,
 // ---------- Formulare ----------
 function projektFormular(p = {}) {
   blatt(kopfBlatt(p.id ? 'Projekt bearbeiten' : 'Neues Projekt') + `
-    <label class="feld"><span>Name</span><input id="p-name" value="${esc(p.name || '')}" placeholder="z.B. M93 Marschnerstraße"></label>
+    <label class="feld"><span>Name</span><input id="p-name" value="${esc(p.name || '')}" placeholder="z.B. B12 Birkenstraße"></label>
     <label class="feld"><span>Adresse</span><input id="p-adresse" value="${esc(p.adresse || '')}"></label>
-    <label class="feld"><span>Stand</span><input id="p-notiz" value="${esc(p.notiz || '')}" placeholder="z.B. Rohbau fertig · Ausbau läuft"></label>
+    <label class="feld"><span>Auftraggeber</span><input id="p-auftraggeber" value="${esc(p.auftraggeber || '')}" placeholder="z.B. Familie Muster"></label>
+    <label class="feld"><span>Art des Vorhabens</span><input id="p-art" value="${esc(p.art || '')}" placeholder="z.B. Neubau MFH, 8 WE mit TG"></label>
+    <label class="feld"><span>Eckdaten</span><textarea id="p-notiz" style="min-height:70px" placeholder="z.B. Fertigstellung 07.12.2026, GU Berger GmbH">${esc(p.notiz || '')}</textarea></label>
+    <label class="feld"><span>Kurznamen</span><input id="p-kurz" value="${esc((p.kurznamen ?? kurznamenVorschlag({ name: p.name || '' })).join(', '))}" placeholder="z.B. B12, Birken"><small>So erkennt klaudi das Projekt, wenn du es nennst. Mit Komma trennen.</small></label>
     <label class="feld"><span>Status</span><select id="p-status">${['läuft', 'Planung', 'pausiert', 'Gewährleistung', 'abgeschlossen'].map(s => `<option ${s === (p.status || 'läuft') ? 'selected' : ''}>${s}</option>`).join('')}</select></label>
     <label class="feld"><span>Regeln für klaudi</span><textarea id="p-regeln" placeholder="z.B. Absender ist immer der Bauherr, nie „Bauleitung“ schreiben">${esc(p.regeln || '')}</textarea><small>Gilt für alle Entwürfe in diesem Projekt.</small></label>
     <div class="knoepfe"><button class="knopf ja" id="p-ok">Speichern</button></div>
     ${p.id ? `<div class="knoepfe"><button class="knopf klein" id="p-weg" style="color:var(--o-tief)">Projekt löschen</button></div>` : ''}`);
   $('#p-ok').onclick = async () => {
     const name = $('#p-name').value.trim(); if (!name) return toast('Bitte einen Namen eingeben.');
-    const neu = await speichern('projekte', { beteiligte: [], vermerke: [], erstellt: new Date().toISOString(), ...p, id: p.id || neueId('p'), name, adresse: $('#p-adresse').value.trim(), notiz: $('#p-notiz').value.trim(), status: $('#p-status').value, regeln: $('#p-regeln').value.trim() });
+    const neu = await speichern('projekte', { beteiligte: [], vermerke: [], erstellt: new Date().toISOString(), ...p, id: p.id || neueId('p'), name, adresse: $('#p-adresse').value.trim(), notiz: $('#p-notiz').value.trim(), status: $('#p-status').value, regeln: $('#p-regeln').value.trim(),
+      auftraggeber: $('#p-auftraggeber').value.trim(), art: $('#p-art').value.trim(), kurznamen: [...new Set($('#p-kurz').value.split(',').map(x => x.trim()).filter(Boolean))] });
     blattZu(); S.ansicht = { typ: 'projekt', id: neu.id }; render();
   };
   if (p.id) $('#p-weg').onclick = async () => {
@@ -819,16 +985,18 @@ function kontaktFormular(k = {}, { projektId } = {}) {
     <label class="feld"><span>Gewerk</span><input id="c-gewerk" value="${esc(k.gewerk || '')}" placeholder="z.B. Elektro"></label></div>
     <label class="feld"><span>Firma</span><input id="c-firma" value="${esc(k.firma || '')}"></label>
     <label class="feld"><span>Mobil / Telefon</span><input id="c-tel" type="tel" value="${esc(k.tel || '')}" placeholder="+49 170 …"></label>
+    <label class="feld"><span>Weitere Nummern</span><input id="c-tels" value="${esc((k.tels || []).join(', '))}" placeholder="z.B. Büro, privat; mit Komma trennen"></label>
     <label class="feld"><span>E-Mail</span><input id="c-email" type="email" value="${esc(k.email || '')}"></label>
+    <label class="feld"><span>Weitere Adressen</span><input id="c-emails" value="${esc((k.emails || []).join(', '))}" placeholder="mit Komma trennen"></label>
     <label class="feld"><span>Notiz</span><textarea id="c-notiz" style="min-height:70px">${esc(k.notiz || '')}</textarea></label>
     <div class="knoepfe"><button class="knopf ja" id="c-ok">Speichern</button></div>
     ${k.id ? `<div class="knoepfe"><button class="knopf klein" id="c-weg" style="color:var(--o-tief)">Kontakt löschen</button></div>` : ''}`);
   $('#c-ok').onclick = async () => {
     const name = $('#c-name').value.trim(); if (!name) return toast('Bitte einen Namen eingeben.');
-    const neu = await speichern('kontakte', { erstellt: new Date().toISOString(), ...k, id: k.id || neueId('k'), name, rolle: $('#c-rolle').value, gewerk: $('#c-gewerk').value.trim(), firma: $('#c-firma').value.trim(), tel: $('#c-tel').value.trim(), email: $('#c-email').value.trim(), notiz: $('#c-notiz').value.trim() });
+    const neu = await speichern('kontakte', { erstellt: new Date().toISOString(), ...k, id: k.id || neueId('k'), name, rolle: $('#c-rolle').value, gewerk: $('#c-gewerk').value.trim(), firma: $('#c-firma').value.trim(), tel: $('#c-tel').value.trim(), email: $('#c-email').value.trim(), tels: $('#c-tels').value.split(',').map(x => x.trim()).filter(Boolean), emails: $('#c-emails').value.split(',').map(x => x.trim()).filter(Boolean), notiz: $('#c-notiz').value.trim() });
     if (projektId) {
       const p = projekt(projektId);
-      if (p && !(p.beteiligte || []).some(b => b.kontaktId === neu.id)) { p.beteiligte = [...(p.beteiligte || []), { kontaktId: neu.id, rolle: neu.gewerk || neu.rolle }]; await speichern('projekte', p); }
+      if (p && !(p.beteiligte || []).some(b => b.kontaktId === neu.id)) await speichern('projekte', { ...p, beteiligte: beteiligteEinmalig([...(p.beteiligte || []), { kontaktId: neu.id, rolle: neu.gewerk || neu.rolle }]) });
     }
     blattZu(); render();
   };
@@ -838,6 +1006,19 @@ function kontaktFormular(k = {}, { projektId } = {}) {
     for (const p of S.projekte.filter(p => (p.beteiligte || []).some(b => b.kontaktId === k.id))) { p.beteiligte = p.beteiligte.filter(b => b.kontaktId !== k.id); await speichern('projekte', p); }
     blattZu(); S.ansicht = null; render();
   };
+}
+
+function doppelteBlatt(meldung = '') {
+  const paare = doppelteFinden(S.kontakte, S.einst.nichtDoppelt || []);
+  if (!paare.length) { blattZu(); render(); return toast(meldung || 'Keine möglichen Doppelten mehr.'); }
+  if (meldung) toast(meldung);
+  const info = k => esc([k.firma, ...nummernVon(k), ...adressenVon(k)].filter(Boolean).join(' · ') || 'keine Nummer, keine Adresse');
+  const projN = k => S.projekte.filter(p => (p.beteiligte || []).some(b => b.kontaktId === k.id)).map(p => p.name).join(', ');
+  blatt(kopfBlatt('Mögliche Doppelte') + `<p class="hinweis">Gleiche Handynummer oder Adresse führt klaudi selbst zusammen. Diese hier sind nur ähnlich, du entscheidest.</p>` +
+    paare.map((x, i) => `<div class="karte doppelt"><p class="kk">${esc(x.grund)}</p>
+      ${[x.a, x.b].map(k => `<div class="zeile">${avatar(k.name)}<span class="txt"><b>${esc(k.name)}</b><small>${info(k)}${projN(k) ? ' · ' + esc(projN(k)) : ''}</small></span></div>`).join('')}
+      <div class="knoepfe"><button class="knopf" data-a="doppelt-nein" data-i="${i}">Verschiedene Personen</button><button class="knopf ja" data-a="doppelt-ja" data-i="${i}">Zusammenführen</button></div></div>`).join(''));
+  $('#blatt').doppelte = paare;
 }
 
 function beteiligteWaehlen(projektId) {
@@ -852,7 +1033,7 @@ function beteiligteWaehlen(projektId) {
   $('#b-neu').onclick = () => kontaktFormular({}, { projektId });
   document.querySelectorAll('#blatt [data-k]').forEach(b => b.onclick = async () => {
     const k = kontakt(b.dataset.k);
-    p.beteiligte = [...(p.beteiligte || []), { kontaktId: k.id, rolle: k.gewerk || k.rolle }];
+    p.beteiligte = beteiligteEinmalig([...(p.beteiligte || []), { kontaktId: k.id, rolle: k.gewerk || k.rolle }]);
     await speichern('projekte', p); render(); beteiligteWaehlen(projektId);
   });
   document.querySelectorAll('#blatt [data-weg]').forEach(b => b.onclick = async () => {
@@ -1092,6 +1273,7 @@ async function synchronisieren(laut = false) {
     try {
       const r = await abgleichen(S.einst, anwenden);
       S.einst = await einstellungenSpeichern({ ...S.einst, letzterSync: r.stand, syncDb: r.db, syncZeit: Date.now() });
+      if (r.empfangen) await aufraeumen().catch(() => {});
       if (r.empfangen && $('#blatt').hidden) render(); else if (r.empfangen) { zeichneZahl(); }
       if (laut) toast(r.empfangen || r.hochgeladen ? `Abgeglichen (${r.hochgeladen} hoch, ${r.empfangen} runter).` : 'Alles aktuell.');
       if (kiBereit()) neueNachrichtenEinordnen().catch(() => {});
@@ -1277,7 +1459,10 @@ document.addEventListener('click', async ev => {
     case 'termin-neu': terminFormular({ projektId: b.dataset.projekt || '' }); break;
     case 'termin': terminFormular(S.termine.find(t => t.id === id)); break;
     case 'aufgabe-neu': aufgabeFormular(b.dataset.projekt); break;
-    case 'aufgabe-toggle': { const x = S.aufgaben.find(t => t.id === id); x.erledigt = !x.erledigt; await speichern('aufgaben', x); render(); break; }
+    case 'aufgabe': aufgabeBlatt(id); break;
+    case 'projekt-aufgaben': projektAufgabenBlatt(id); break;
+    case 'stand-punkt': standPunktBlatt(id, b.dataset.p); break;
+    case 'stand-neu': standPunktBlatt(id, ''); break;
     case 'tag': S.tagAuswahl = b.dataset.d; render(); break;
     case 'heute': S.tagAuswahl = isoTag(new Date()); render(); break;
     case 'woche': { const d = new Date(S.tagAuswahl + 'T12:00:00'); d.setDate(d.getDate() + +b.dataset.d); S.tagAuswahl = isoTag(d); render(); break; }
@@ -1315,6 +1500,10 @@ document.addEventListener('click', async ev => {
     case 'abend-nein': await einstSpeichern({ ...S.einst, abendfrageTag: isoTag(new Date()) }); render(); break;
     case 'kal-abo': kalenderAbo(); break;
     case 'erledigen': { const e = S.eingang.find(x => x.id === id); await allesUebernehmen(e); blattZu(); toast('Im Projekt abgelegt.'); render(); break; }
+    case 've-ok': { const e = blattE(); await aufgabeErledigtUebernehmen(e, Number(b.dataset.i)); zeigeEingang(e.id); render(); toast('Abgehakt.'); break; }
+    case 'doppelte': doppelteBlatt(); break;
+    case 'doppelt-ja': { const x = $('#blatt').doppelte?.[Number(b.dataset.i)]; if (!x) break; const [ziel, quelle] = zielVonPaar(x.a, x.b); await zusammenfuehren(ziel, quelle); doppelteBlatt('Zusammengeführt.'); break; }
+    case 'doppelt-nein': { const x = $('#blatt').doppelte?.[Number(b.dataset.i)]; if (!x) break; await einstSpeichern({ ...S.einst, nichtDoppelt: [...(S.einst.nichtDoppelt || []), [x.a.id, x.b.id].sort().join('|')] }); doppelteBlatt(); break; }
     case 'zk-wahl': $('#z-kontakt').value = id; absenderZeichnen(blattE()); break;
     case 'zk-neu': $('#z-kontakt').value = '__neu'; absenderZeichnen(blattE()); $('#z-nk-name')?.focus(); break;
     case 'zk-aendern': $('#z-kontakt').value = ''; absenderZeichnen(blattE()); break;
@@ -1373,6 +1562,7 @@ function korrigieren(e, i) {
 // ---------- Start ----------
 async function start() {
   await laden();
+  await aufraeumen().catch(() => {});
   render();
   const q = new URLSearchParams(location.search);
   if (q.get('paket')) { await startpaketLaden(q.get('paket')); history.replaceState(null, '', location.pathname); }

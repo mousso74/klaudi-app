@@ -214,3 +214,30 @@ textarea.entwurf{width:100%;border:1.5px solid var(--o);outline:0;resize:vertica
 .laut svg{width:20px;height:20px}
 .laut.an{background:var(--o);color:var(--asphalt)}
 .feld input[type=range]{padding:0;accent-color:var(--o)}
+/* Projektseite: Definition, Stand, kompakte Zeile, eingeklappt */
+.definition .kz:first-child{border-top:0;margin-top:0;padding-top:0}
+.stand{padding:6px 14px 10px}
+.stand-thema{font-size:.78em;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--l);margin:10px 0 2px}
+.stand-punkt{display:block;width:100%;text-align:left;padding:6px 0;border-bottom:1px solid #eeece6;font-size:.95em;line-height:1.35}
+.stand-punkt:last-child{border-bottom:0}
+.stand-punkt small{color:var(--l);font-size:.8em;white-space:nowrap}
+.stand-punkt small.hand{color:var(--o-tief)}
+.stand-punkt.widerspruch{color:var(--pft)}
+.stand-punkt .hinweis{display:block;margin-top:4px}
+.stand-zeit{font-weight:500;margin-right:auto;margin-left:6px}
+.kompakt{display:flex;align-items:center;gap:10px;width:100%;margin-top:12px;padding:12px 14px;border-radius:16px;background:var(--fl);font-weight:600;text-align:left}
+.kompakt span{flex:1}
+.kompakt svg{width:18px;height:18px;flex:none}
+details.klapp{margin-top:12px;border-top:1px solid var(--rand)}
+details.klapp summary{list-style:none;cursor:pointer;padding:12px 2px;font-weight:650;color:var(--l);display:flex;justify-content:space-between}
+details.klapp summary::-webkit-details-marker{display:none}
+details.klapp summary::after{content:'›';transform:rotate(90deg);transition:transform .15s}
+details.klapp[open] summary::after{transform:rotate(-90deg)}
+.zh-gilt{display:flex;align-items:center;gap:8px;background:rgba(255,255,255,.12);border-radius:12px;padding:8px 10px;margin:0 0 10px}
+.zh-gilt span{flex:1}
+.zh-gilt svg{width:18px;height:18px}
+.zh-gilt button{color:inherit;display:flex}
+.toast.aktion{pointer-events:auto;display:flex;align-items:center;gap:14px}
+.toast-knopf{color:#ffb38f;font-weight:700}
+.doppelt{margin-bottom:10px}
+.doppelt .zeile{margin-top:6px}

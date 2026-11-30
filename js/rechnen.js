@@ -128,25 +128,103 @@ export const gleicheNummer = (a, b) => !!a && !!b && e164(a) === e164(b);
 
 const norm = s => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/ß/g, 'ss').replace(/str\.?(?=[\s\d]|$)/g, 'strasse').replace(/[^a-z0-9+@]+/g, ' ').trim();
 
-// Hybrid-Zuordnung, Teil Regeln: Absender über Nummer oder E-Mail, Projekt über Beteiligung, Adresse oder frühere Entscheidung
-export function regelZuordnung(e, { projekte, kontakte, eingang = [] }) {
-  const r = { kontaktId: e.kontaktId || '', projektId: e.projektId || '', grund: [] };
+// ---------- Kontakte: mehrere Nummern und Adressen, Sammeladressen, Doppelte ----------
+const einmalig = l => [...new Set(l.filter(Boolean))];
+export const nummernVon = k => einmalig([k?.tel, ...(k?.tels || [])].map(e164));
+export const adressenVon = k => einmalig([k?.email, ...(k?.emails || [])].map(x => String(x || '').trim().toLowerCase()));
+export const hatNummer = (k, tel) => !!tel && nummernVon(k).includes(e164(tel));
+export const hatAdresse = (k, mail) => !!mail && adressenVon(k).includes(String(mail).trim().toLowerCase());
+// Sammeladressen und Zentralnummern gehören zur Firma, nicht zu einer Person: nie automatisch zusammenführen
+export const istSammeladresse = m => /^(info|office|buero|büro|kontakt|mail|post|service|verwaltung|zentrale|team|hallo|hello|rechnung|rechnungen|buchhaltung|einkauf|vertrieb|auftrag|anfrage|empfang|support|noreply|no-reply|bauleitung|projekt|projekte)[.\-_\d]*@/i.test(String(m || '').trim());
+export const istMobil = t => /^\+491[5-7]\d{7,}$/.test(e164(t));
+const ohneTitel = s => norm(s).split(' ').filter(w => w.length > 1 && !['herr', 'frau', 'dr', 'dipl', 'ing', 'gmbh', 'co', 'kg', 'mbh', 'ag', 'ug', 'gbr'].includes(w));
+
+// Paare, die wahrscheinlich derselbe Mensch sind. sicher: gleiche Handynummer oder gleiche persönliche Mail-Adresse; name: gleicher voller Name
+export function doppelteFinden(kontakte, verschieden = []) {
+  const nein = new Set(verschieden);
+  const paare = [];
+  for (let i = 0; i < kontakte.length; i++) for (let j = i + 1; j < kontakte.length; j++) {
+    const a = kontakte[i], b = kontakte[j];
+    if (nein.has([a.id, b.id].sort().join('|'))) continue;
+    const nr = nummernVon(a).find(n => istMobil(n) && nummernVon(b).includes(n));
+    const mail = adressenVon(a).find(m => !istSammeladresse(m) && adressenVon(b).includes(m));
+    if (nr || mail) { paare.push({ a, b, art: 'sicher', grund: nr ? 'gleiche Handynummer ' + nr : 'gleiche Adresse ' + mail }); continue; }
+    const wa = ohneTitel(a.name), wb = ohneTitel(b.name);
+    if (wa.length >= 2 && wb.length >= 2 && wa.length === wb.length && wa.every(w => wb.includes(w))) paare.push({ a, b, art: 'name', grund: 'gleicher Name' });
+    else if (wa.length >= 1 && wb.length >= 1 && (wa.length === 1 || wb.length === 1) && wa.concat(wb).length <= 3 && wa.some(w => wb.includes(w)) && (a.firma && b.firma && norm(a.firma) === norm(b.firma))) paare.push({ a, b, art: 'name', grund: 'ähnlicher Name, gleiche Firma' });
+  }
+  return paare;
+}
+// Wer bleibt: der ältere Kontakt (auf allen Geräten gleich entschieden)
+export const zielVonPaar = (a, b) => ((a.erstellt || '') + a.id) <= ((b.erstellt || '') + b.id) ? [a, b] : [b, a];
+export function kontakteVereinen(ziel, quelle) {
+  const k = { ...ziel };
+  for (const f of ['firma', 'rolle', 'gewerk']) if (!k[f] && quelle[f]) k[f] = quelle[f];
+  if (quelle.notiz && quelle.notiz !== k.notiz) k.notiz = [k.notiz, quelle.notiz].filter(Boolean).join('\n');
+  const nr = einmalig([...nummernVon(ziel), ...nummernVon(quelle)]), ad = einmalig([...adressenVon(ziel), ...adressenVon(quelle)]);
+  k.tel = ziel.tel || quelle.tel || ''; k.tels = nr.filter(n => n !== e164(k.tel));
+  k.email = ziel.email || quelle.email || ''; k.emails = ad.filter(m => m !== String(k.email).toLowerCase());
+  if (ohneTitel(quelle.name).length > ohneTitel(ziel.name).length) k.name = quelle.name; // vollständigerer Name gewinnt
+  k.vereint = einmalig([...(ziel.vereint || []), quelle.id, ...(quelle.vereint || [])]);
+  return k;
+}
+
+// ---------- Projekte: Kurznamen, aktive Beteiligungen ----------
+const FUELL = new Set(['strasse', 'weg', 'platz', 'allee', 'gasse', 'ring', 'neubau', 'umbau', 'sanierung', 'haus', 'projekt', 'bv', 'und', 'der', 'die', 'das', 'mit', 'am', 'im', 'an']);
+export function kurznamenVorschlag(p) {
+  const out = [];
+  for (const t of String(p.name || '').split(/[\s,·/()-]+/)) {
+    if (/^[a-zäöü]{1,3}\d{1,4}$/i.test(t)) { out.push(t.toUpperCase()); continue; }
+    if (/^\d+[a-z]?$/i.test(t) || t.length < 3) continue;
+    const stamm = t.replace(/(straße|strasse|str\.?|weg|platz|allee|gasse|ring)$/i, '');
+    if (stamm.length >= 3 && !FUELL.has(norm(stamm))) out.push(stamm);
+  }
+  return einmalig(out);
+}
+export const kurznamen = p => Array.isArray(p.kurznamen) ? p.kurznamen : kurznamenVorschlag(p);
+// Projekte, die im Text ausdrücklich genannt sind (Kurzname, Name oder Straße der Adresse)
+export function projekteImText(text, projekte) {
+  const t = ' ' + norm(text) + ' ';
+  const merk = projekte.map(p => einmalig([...kurznamen(p), p.name, (p.adresse || '').split(',')[0]].map(norm).filter(x => x.length >= 3)));
+  const zahl = new Map(); for (const m of merk.flat()) zahl.set(m, (zahl.get(m) || 0) + 1);
+  // Merkmale, die mehrere Projekte teilen (z.B. „Testhaus“), entscheiden nichts
+  return projekte.filter((p, i) => merk[i].some(m => zahl.get(m) === 1 && (t.includes(' ' + m + ' ') || (m.includes(' ') && t.includes(m)))));
+}
+export const istAktiv = p => p.status !== 'abgeschlossen';
+// Projekte eines Kontakts, die für die Zuordnung zählen (Gewährleistung nur bei klarem Bezug, also hier nicht)
+export const kontaktProjekte = (kid, projekte, { gewaehrleistung = false } = {}) => projekte.filter(p => istAktiv(p) && (gewaehrleistung || p.status !== 'Gewährleistung') && (p.beteiligte || []).some(b => b.kontaktId === kid));
+export function beteiligteEinmalig(liste = []) {
+  const ges = new Map();
+  for (const b of liste) if (b?.kontaktId && !ges.has(b.kontaktId)) ges.set(b.kontaktId, b); else if (b?.kontaktId && !ges.get(b.kontaktId).rolle && b.rolle) ges.set(b.kontaktId, b);
+  return [...ges.values()];
+}
+
+// Hybrid-Zuordnung, Teil Regeln. Reihenfolge: Projekt ausdrücklich genannt → einziges aktives Projekt des Kontakts → frühere Entscheidung;
+// laufendes Gespräch (letzte Nachricht mit dem Kontakt binnen 24 h) geht als Hinweis an Claude
+export function regelZuordnung(e, { projekte, kontakte, eingang = [] }, { gesetzt = '' } = {}) {
+  const r = { kontaktId: e.kontaktId || '', projektId: e.projektId || '', grund: [], gespraech: null, kandidaten: [] };
   if (!r.kontaktId) {
-    const k = kontakte.find(k => (e.tel && gleicheNummer(k.tel, e.tel)) || (e.email && k.email && k.email.toLowerCase() === String(e.email).toLowerCase()));
+    const k = kontakte.find(k => hatNummer(k, e.tel)) || (e.email && !istSammeladresse(e.email) && kontakte.find(k => hatAdresse(k, e.email)));
     if (k) { r.kontaktId = k.id; r.grund.push('Nummer/Adresse bekannt'); }
   }
+  const aktiv = projekte.filter(istAktiv);
+  if (r.kontaktId) r.kandidaten = kontaktProjekte(r.kontaktId, projekte, { gewaehrleistung: true }).map(p => p.id);
   if (!r.projektId) {
-    const aktiv = projekte.filter(p => p.status !== 'abgeschlossen');
-    const text = norm(e.text);
-    const perAdresse = aktiv.filter(p => p.adresse && text.includes(norm(p.adresse.split(',')[0])));
-    if (perAdresse.length === 1) { r.projektId = perAdresse[0].id; r.grund.push('Adresse im Text'); }
-    else if (r.kontaktId) {
-      // Was der Chef bei diesem Absender zuletzt selbst entschieden hat, gilt ab der nächsten Nachricht
+    const genannt = projekteImText(e.text, aktiv);
+    if (genannt.length === 1) { r.projektId = genannt[0].id; r.grund.push('Projekt genannt'); }
+    else if (gesetzt && projekte.some(p => p.id === gesetzt) && !genannt.length) { r.projektId = gesetzt; r.grund.push('auf der Projektseite gesprochen'); }
+    else if (!genannt.length && r.kontaktId) {
+      const eigene = kontaktProjekte(r.kontaktId, projekte);
       const frueher = eingang.filter(x => x.kontaktId === r.kontaktId && x.zuordnungBestaetigt && x.projektId).sort((a, b) => b.zeit.localeCompare(a.zeit));
-      const beteiligt = aktiv.filter(p => (p.beteiligte || []).some(b => b.kontaktId === r.kontaktId));
-      if (beteiligt.length === 1) { r.projektId = beteiligt[0].id; r.grund.push('einziges Projekt des Absenders'); }
-      else if (frueher.length && frueher.slice(0, 3).every(x => x.projektId === frueher[0].projektId) && beteiligt.length <= 1) { r.projektId = frueher[0].projektId; r.grund.push('frühere Entscheidung'); }
+      if (eigene.length === 1) { r.projektId = eigene[0].id; r.grund.push('einziges aktives Projekt des Absenders'); }
+      else if (frueher.length && frueher.slice(0, 3).every(x => x.projektId === frueher[0].projektId) && eigene.length <= 1) { r.projektId = frueher[0].projektId; r.grund.push('frühere Entscheidung'); }
     }
+  }
+  if (r.kontaktId) {
+    const zeit = new Date(e.zeit || Date.now()).getTime();
+    const letzte = eingang.filter(x => x.id !== e.id && x.kontaktId === r.kontaktId && x.projektId && (x.zuordnungBestaetigt || x.richtung === 'aus' || ['abgelegt', 'erledigt'].includes(x.status)))
+      .filter(x => { const d = zeit - new Date(x.zeit).getTime(); return d >= 0 && d < 24 * 3600e3; }).sort((a, b) => b.zeit.localeCompare(a.zeit))[0];
+    if (letzte) r.gespraech = { projektId: letzte.projektId, minuten: Math.round((zeit - new Date(letzte.zeit).getTime()) / 60000) };
   }
   return r;
 }
@@ -170,12 +248,11 @@ export function treffer(q, felder) {
 
 // Absender-Vorschläge für die Zuordnung: Nummer/Adresse sicher, dann Namensähnlichkeit (WhatsApp-Name ↔ Kontakt aus Mails), dann Suche
 export function kontaktVorschlaege(e, kontakte, q = '', max = 6) {
-  const ohneTitel = s => norm(s).split(' ').filter(w => w.length > 1 && !['herr', 'frau', 'dr', 'dipl', 'ing', 'gmbh', 'co', 'kg'].includes(w));
   const namen = [e.waName, e.von].filter(x => x && !/^\+?\d[\d\s]+$/.test(x)).map(ohneTitel);
   const liste = kontakte.map(k => {
     let p = 0, grund = '';
-    if (e.tel && gleicheNummer(k.tel, e.tel)) { p = 100; grund = 'gleiche Nummer'; }
-    else if (e.email && k.email && k.email.toLowerCase() === String(e.email).toLowerCase()) { p = 100; grund = 'gleiche Adresse'; }
+    if (hatNummer(k, e.tel)) { p = 100; grund = 'gleiche Nummer'; }
+    else if (hatAdresse(k, e.email)) { p = istSammeladresse(e.email) ? 50 : 100; grund = istSammeladresse(e.email) ? 'gleiche Firmenadresse' : 'gleiche Adresse'; }
     else {
       const kw = ohneTitel(k.name);
       for (const w of namen) {

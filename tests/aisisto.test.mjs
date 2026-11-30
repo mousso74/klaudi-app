@@ -35,7 +35,8 @@ async function geraet({ init } = {}) {
     const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': 'POST' };
     if (req.method() === 'OPTIONS') return r.fulfill({ status: 204, headers: cors });
     const body = JSON.parse(req.postData() || '{}');
-    const art = JSON.stringify(body.output_config || {}).includes('"quellen"') ? 'sprechen' : 'ordnen';
+    const fmt = JSON.stringify(body.output_config || {});
+    const art = fmt.includes('"punkte"') ? 'stand' : fmt.includes('"quellen"') ? 'sprechen' : 'ordnen';
     p.claude.push({ art, body });
     const inhalt = p.antwort(body, art);
     await r.fulfill({ status: 200, contentType: 'application/json', headers: cors, body: JSON.stringify({ id: 'm', type: 'message', role: 'assistant', model: 'claude-opus-5-5', stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify(inhalt) }], usage: { input_tokens: 1, output_tokens: 1 } }) });
@@ -75,7 +76,7 @@ test('Zuordnung: sicher und nichts zu tun → still abgelegt, ohne Antwortbedarf
   assert.equal(e.status, 'abgelegt'); assert.equal(e.projektId, 'p_a');
   assert.equal((e.vorlage.entwuerfe || []).length, 0, 'kein Entwurf, wenn keine Antwort nötig');
   // Regel-Treffer geht an Claude mit
-  assert.match(JSON.stringify(p.claude[0].body.messages), /einziges Projekt des Absenders/);
+  assert.match(JSON.stringify(p.claude[0].body.messages), /einziges aktives Projekt des Absenders/);
   // Kalenderhilfe steht im Kontext (Rechnen statt deuten)
   assert.match(JSON.stringify(p.claude[0].body), /KALENDERHILFE/);
   const h = await inhalt(p);
@@ -311,5 +312,176 @@ test('Vorlesen: Knopf an jeder Vorlage, beste Stimme automatisch, Stimme und Tem
   const ein = await p.evaluate(async () => (await import('/js/db.js')).einstellungen());
   assert.equal(ein.stimme, 'markus'); assert.equal(ein.tempo, 1.2);
   assert.deepEqual(p.fehler, []);
+  await ctx.close();
+});
+
+test('Projektseite: Definition, Stand mit Quelle und eigener Aussage, kompakte Zeile, Verlauf und Beteiligte eingeklappt', async () => {
+  const { ctx, p } = await geraet();
+  p.antwort = () => vorlage({ projekt_id: 'p_a', kontakt_id: 'k_1', titel: 'Kabel EG', zusammenfassung: 'Erika: Kabel im EG liegt.', sicherheit: 0.95 });
+  await erfassen(p, { von: 'Erika Elektro', text: 'Kabel im EG liegt.' });
+  await warteBis(async () => (await eingang(p)).some(e => e.status === 'abgelegt'));
+  const quelle = (await eingang(p))[0];
+  let standAnfragen = 0;
+  p.antwort = (b, art) => { assert.equal(art, 'stand'); standAnfragen++; return { punkte: [
+    { thema: 'Stand Bau', text: 'Elektro: Kabel im EG verlegt.', quellen: [quelle.id], von_hand_id: '', widerspruch: false, hinweis: '' },
+    { thema: 'Offene Punkte', text: 'Abnahme Elektro am 03.12.', quellen: ['erfunden'], von_hand_id: '', widerspruch: false, hinweis: '' }] }; };
+  await p.click('[data-a="projekt"]:has-text("Testhaus Alpha")');
+  await text(p, 'Elektro: Kabel im EG verlegt.');
+  assert.equal(standAnfragen, 1);
+  const anfrage = JSON.stringify(p.claude.at(-1).body);
+  assert.match(anfrage, /Kabel im EG liegt/); assert.match(anfrage, /BISHERIGER STAND/);
+  // Reihenfolge: Definition (Regeln, Kurznamen) → Stand → kompakte Zeile → Verlauf/Beteiligte eingeklappt
+  const h = await inhalt(p);
+  const pos = x => h.toLowerCase().indexOf(x.toLowerCase());
+  assert.ok(pos('Kurznamen') >= 0 && pos('Kurznamen') < pos('Aktueller Stand') && pos('Aktueller Stand') < pos('offenen Aufgaben') && pos('offenen Aufgaben') < pos('Verlauf ('), h);
+  assert.match(h, /Keine offenen Aufgaben · nächster Termin Do 03\.12\. 10:00/);
+  assert.equal(await p.locator('details.klapp[data-klapp="beteiligte"]').getAttribute('open'), null);
+  assert.equal(await p.locator('.beteiligt:has-text("Erika Elektro")').isVisible(), false, 'Beteiligte eingeklappt');
+  assert.match(h, /Verlauf \(1\)/); assert.match(h, /Beteiligte \(1\)/);
+  // Aussage antippen → Quelle; erfundene Quelle zählt nicht
+  await p.click('.stand-punkt:has-text("Kabel im EG verlegt")');
+  await sichtbar(p, `#blatt [data-a="eingang"][data-id="${quelle.id}"]`);
+  await p.click('#blatt [data-a="zu"]');
+  await p.click('.stand-punkt:has-text("Abnahme Elektro")');
+  await text(p, 'Ohne Quelle.');
+  // von Hand korrigieren → bleibt beim nächsten Fortschreiben
+  await p.fill('#sp-text', 'Abnahme Elektro am 04.12. um 9 Uhr.');
+  await p.click('#sp-ok');
+  await text(p, 'Abnahme Elektro am 04.12. um 9 Uhr.');
+  assert.match(await inhalt(p), /von dir/);
+  // erneut öffnen ohne Neues: kein neuer Claude-Aufruf
+  await p.click('[data-a="zurueck"]'); await p.click('[data-a="projekt"]:has-text("Testhaus Alpha")');
+  await text(p, 'Aktueller Stand'); await p.waitForTimeout(500);
+  assert.equal(standAnfragen, 1, 'nur wenn es Neues gibt');
+  // neue Nachricht → beim Öffnen fortgeschrieben, Hand-Aussage geht als von_hand mit und bleibt
+  await p.click('[data-a="zurueck"]');
+  p.antwort = () => vorlage({ projekt_id: 'p_a', kontakt_id: 'k_1', titel: 'Licht', zusammenfassung: 'Erika: Licht im OG fertig.', sicherheit: 0.95 });
+  await erfassen(p, { von: 'Erika Elektro', text: 'Licht im OG ist fertig.' });
+  await warteBis(async () => (await eingang(p)).filter(e => e.status === 'abgelegt').length === 2);
+  p.antwort = (b) => { standAnfragen++; assert.match(JSON.stringify(b), /von_hand\\":true/); return { punkte: [{ thema: 'Stand Bau', text: 'Elektro: EG und OG fertig.', quellen: [], von_hand_id: '', widerspruch: false, hinweis: '' }] }; };
+  await p.click('[data-a="projekt"]:has-text("Testhaus Alpha")');
+  await text(p, 'Elektro: EG und OG fertig.');
+  assert.equal(standAnfragen, 2);
+  assert.match(await inhalt(p), /Abnahme Elektro am 04\.12\. um 9 Uhr\./, 'Hand-Aussage bleibt, auch wenn Claude sie weglässt');
+  // Beteiligte aufklappen
+  await p.click('details.klapp[data-klapp="beteiligte"] summary');
+  await sichtbar(p, '.beteiligt:has-text("Erika Elektro")');
+  assert.deepEqual(p.fehler, []);
+  await ctx.close();
+});
+
+test('Aufgaben: Tippen öffnet, Erledigt mit Rückgängig, erledigte eingeklappt, klaudi schlägt Erledigen vor', async () => {
+  const { ctx, p } = await geraet();
+  p.antwort = () => ({ punkte: [] });
+  await p.click('[data-a="projekt"]:has-text("Testhaus Alpha")');
+  await p.click('[data-a="projekt-aufgaben"]');
+  await p.click('#blatt [data-a="aufgabe-neu"]');
+  await p.fill('#a-text', 'Kabel EG verlegen'); await p.click('#a-ok');
+  await p.click('[data-a="projekt-aufgaben"]');
+  await p.click('#blatt [data-a="aufgabe-neu"]');
+  await p.fill('#a-text', 'Steckdosen setzen'); await p.click('#a-ok');
+  await text(p, '2 offene Aufgaben');
+  await p.click('[data-a="projekt-aufgaben"]');
+  // Tippen hakt NICHT ab, sondern öffnet
+  await p.click('#blatt [data-a="aufgabe"]:has-text("Steckdosen setzen")');
+  await sichtbar(p, '#au-ok');
+  const aufg = () => p.evaluate(async () => (await import('/js/db.js')).db.alle('aufgaben'));
+  assert.ok((await aufg()).every(a => !a.erledigt));
+  await p.click('#au-ok');
+  await sichtbar(p, '#toast.aktion button');
+  assert.ok((await aufg()).find(a => a.text === 'Steckdosen setzen').erledigt);
+  await p.click('#toast.aktion button');
+  await warteBis(async () => !(await aufg()).find(a => a.text === 'Steckdosen setzen').erledigt);
+  // erledigte eingeklappt
+  await p.click('#blatt [data-a="aufgabe"]:has-text("Steckdosen setzen")');
+  await p.click('#au-ok');
+  await sichtbar(p, '#blatt details.klapp summary:has-text("Erledigt (1)")');
+  assert.equal(await p.locator('#blatt [data-a="aufgabe"]:has-text("Steckdosen setzen")').isVisible(), false);
+  await p.click('#blatt [data-a="zu"]');
+  await text(p, '1 offene Aufgabe');
+  // klaudi erkennt in einer Nachricht, dass eine Aufgabe erledigt ist → nur Vorschlag, nicht still abgelegt
+  const kabel = (await aufg()).find(a => a.text === 'Kabel EG verlegen');
+  p.antwort = (b, art) => art === 'stand' ? { punkte: [] } : vorlage({ projekt_id: 'p_a', kontakt_id: 'k_1', titel: 'Kabel liegt', zusammenfassung: 'Erika: Kabel im EG liegt.', sicherheit: 0.95, aufgaben_erledigt: [{ aufgabe_id: kabel.id, grund: 'Erika: Kabel liegt' }, { aufgabe_id: 'gibtsnicht', grund: 'x' }] });
+  await p.click('[data-a="zurueck"]');
+  await erfassen(p, { von: 'Erika Elektro', text: 'Kabel im EG liegt.' });
+  await warteBis(async () => (await eingang(p)).some(e => e.status === 'vorgelegt'));
+  assert.match(JSON.stringify(p.claude.find(c => c.art === 'ordnen' && JSON.stringify(c.body).includes('Kabel im EG liegt')).body), /OFFENE AUFGABEN:[^\]]*Kabel EG verlegen/);
+  await text(p, 'Erledigt?');
+  assert.ok(!(await aufg()).find(a => a.id === kabel.id).erledigt, 'ohne Freigabe nicht erledigt');
+  await p.click('[data-a="eingang"]:has-text("Erika Elektro")');
+  await sichtbar(p, '#blatt [data-a="ve-ok"]');
+  assert.equal(await p.locator('#blatt [data-a="ve-ok"]').count(), 1, 'nur echte Aufgaben');
+  await p.click('#blatt [data-a="ve-ok"]');
+  await warteBis(async () => (await aufg()).find(a => a.id === kabel.id).erledigt);
+  assert.deepEqual(p.fehler, []);
+  await ctx.close();
+});
+
+test('Doppelte Kontakte: gleiche Handynummer automatisch, gleicher Name als Vorschlag, Beteiligte nur einmal', async () => {
+  const { ctx, p } = await geraet();
+  await p.evaluate(async () => {
+    const { db } = await import('/js/db.js');
+    await db.speichere('kontakte', { id: 'k_c1', name: 'Cem Aydin', email: 'cem@fliesen-y.de', tel: '', erstellt: '2026-11-01' });
+    await db.speichere('kontakte', { id: 'k_c2', name: 'Cem', tel: '0170 5555555', erstellt: '2026-11-20' });
+    await db.speichere('kontakte', { id: 'k_c3', name: 'Cem Y.', tel: '+491705555555', erstellt: '2026-11-25' });
+    await db.speichere('kontakte', { id: 'k_i1', name: 'Hans Bau', email: 'info@bau.de', erstellt: '2026-11-01' });
+    await db.speichere('kontakte', { id: 'k_i2', name: 'Grete Bau', email: 'info@bau.de', erstellt: '2026-11-02' });
+    const pa = await db.hole('projekte', 'p_a');
+    pa.beteiligte = [...pa.beteiligte, { kontaktId: 'k_c1', rolle: 'Fliesen' }, { kontaktId: 'k_c3', rolle: 'Fliesen' }, { kontaktId: 'k_c1', rolle: '' }];
+    await db.speichere('projekte', pa);
+    await db.speichere('eingang', { id: 'e_c3', richtung: 'ein', kanal: 'wa', von: 'Cem Y.', tel: '+491705555555', kontaktId: 'k_c3', projektId: 'p_a', text: 'Fliesen kommen', zeit: new Date().toISOString(), status: 'erledigt' });
+  });
+  await p.reload();
+  await text(p, 'Testhaus Alpha');
+  const k = () => p.evaluate(async () => (await import('/js/db.js')).db.alle('kontakte'));
+  await warteBis(async () => !(await k()).some(x => x.id === 'k_c3'));
+  const liste = await k();
+  // gleiche Handynummer: c2 und c3 sind einer (der ältere bleibt); c1 (nur Mail) bleibt Vorschlag; Sammeladresse nie
+  assert.ok(liste.some(x => x.id === 'k_c2') && liste.some(x => x.id === 'k_c1') && liste.some(x => x.id === 'k_i1') && liste.some(x => x.id === 'k_i2'));
+  const e = await p.evaluate(async () => (await import('/js/db.js')).db.hole('eingang', 'e_c3'));
+  assert.equal(e.kontaktId, 'k_c2', 'Nachricht wandert mit');
+  let pa = await p.evaluate(async () => (await import('/js/db.js')).db.hole('projekte', 'p_a'));
+  assert.deepEqual(pa.beteiligte.map(b => b.kontaktId).sort(), ['k_1', 'k_c1', 'k_c2'], 'jeder nur einmal');
+  // Kontakte: „Mögliche Doppelte“ für Cem / Cem Aydin? Nur Vorname gegen vollen Namen ohne gleiche Firma → kein Vorschlag; gleicher voller Name schon
+  await p.evaluate(async () => { const { db } = await import('/js/db.js'); await db.speichere('kontakte', { id: 'k_c4', name: 'Cem Aydin', tel: '0171 9999999', erstellt: '2026-11-28' }); });
+  await p.reload();
+  await p.click('.tab[data-tab="kontakte"]');
+  await sichtbar(p, '[data-a="doppelte"]');
+  await p.click('[data-a="doppelte"]');
+  await text(p, 'gleicher Name');
+  await p.click('#blatt [data-a="doppelt-ja"]');
+  await text(p, 'Zusammengeführt');
+  await warteBis(async () => !(await k()).some(x => x.id === 'k_c4'));
+  const c1 = (await k()).find(x => x.id === 'k_c1');
+  assert.deepEqual([c1.tel, c1.email], ['0171 9999999', 'cem@fliesen-y.de']);
+  assert.equal(await p.locator('[data-a="doppelte"]').count(), 0);
+  assert.deepEqual(p.fehler, []);
+  await ctx.close();
+});
+
+test('Sprechen auf der Projektseite: Projekt gesetzt und sichtbar, lässt sich abwählen', async () => {
+  const { ctx, p } = await geraet();
+  p.antwort = () => ({ punkte: [] });
+  await p.click('[data-a="projekt"]:has-text("Testhaus Beta")');
+  await p.click('#f-sprechen');
+  await sichtbar(p, '#zh-gilt');
+  assert.match(await p.textContent('#zh-gilt'), /Gilt für: Testhaus Beta/);
+  p.antwort = (b, art) => art === 'sprechen' ? { art: 'ablage', antwort: 'Halte ich fest.', quellen: [], projekt_id: '', kontakt_id: '', nachricht: { kontakt_id: '', empfaenger: '', kanal: '', betreff: '', text: '' }, termin: { titel: '', datum: '', uhrzeit: '', dauer_min: 0, notiz: '', kontakt_id: '', erinnerung_min: 0 } }
+    : art === 'stand' ? { punkte: [] } : vorlage({ projekt_id: '', titel: 'Notiz', zusammenfassung: 'Fenster bestellt.', sicherheit: 0.5 });
+  await p.fill('#zh-text', 'Fenster sind bestellt.');
+  await p.click('#zh-fertig');
+  await warteBis(async () => (await eingang(p)).some(e => e.text === 'Fenster sind bestellt.'));
+  assert.match(JSON.stringify(p.claude.find(c => c.art === 'sprechen').body), /spricht gerade auf der Seite des Projekts „Testhaus Beta“/);
+  const memo = (await eingang(p)).find(e => e.text === 'Fenster sind bestellt.');
+  assert.equal(memo.projektId, 'p_b');
+  // abgewählt: kein gesetztes Projekt
+  await p.click('#f-sprechen');
+  await p.click('#zh-gilt-weg');
+  assert.equal(await p.locator('#zh-gilt').count(), 0);
+  const n = p.claude.length;
+  await p.fill('#zh-text', 'Allgemeine Notiz.');
+  await p.click('#zh-fertig');
+  await warteBis(async () => p.claude.length > n);
+  assert.doesNotMatch(JSON.stringify(p.claude[n].body), /spricht gerade auf der Seite/);
   await ctx.close();
 });
