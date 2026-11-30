@@ -139,3 +139,83 @@ test('Twilio-Mailbox: Ansage mit Aufnahme, Aufnahme wird geladen und abgeschrieb
   // Ende des Anrufs
   assert.match(await (await twilio('/twilio/ende', { AccountSid: 'AC123', CallSid: 'CA1' })).text(), /<Hangup\/>/);
 });
+
+test('Verbindungen: Status je Anbindung, Trennen und wieder Verbinden (Kalender, Gmail, Unipile, Twilio)', async () => {
+  const t = await login();
+  assert.equal((await json('/api/verbindungen')).status, 401);
+  assert.equal((await json('/api/trennen', { body: { art: 'kalender' } })).status, 401);
+  assert.equal((await json('/api/trennen', { token: t, body: { art: 'quatsch' } })).status, 400);
+  A.twNummern = [{ sid: 'PN1', phone_number: '+4989000111', voice_url: '' }];
+  const status = async () => (await json('/api/verbindungen', { token: t })).d;
+
+  // Kalender: Abruf wird vermerkt, Trennen macht den Link ungültig
+  const { url: abo } = (await json('/api/kalender', { token: t })).d;
+  assert.equal((await fetch(abo)).status, 200);
+  let v = await status();
+  assert.equal(v.kalender.an, true); assert.ok(v.kalender.zuletzt > Date.now() - 60000);
+  let r = await json('/api/trennen', { token: t, body: { art: 'kalender' } });
+  assert.equal(r.status, 200); assert.equal(r.d.verbindungen.kalender.an, false); assert.equal(r.d.verbindungen.kalender.zuletzt, null);
+  assert.equal((await fetch(abo)).status, 404);
+  const { url: abo2 } = (await json('/api/kalender', { token: t })).d;
+  assert.notEqual(abo2, abo); assert.equal((await status()).kalender.an, true);
+
+  // Gmail: Skript v2 meldet sich, altes Skript wird erkannt, nach dem Trennen 410 → Skript schaltet sich ab
+  const { skript } = (await json('/api/mailskript', { token: t })).d;
+  assert.match(skript, /const VERSION = 2;/); assert.match(skript, /code === 404 \|\| code === 410/); assert.match(skript, /deleteTrigger/);
+  new Function(skript.replace(/^const /gm, 'var '));
+  const ziel = skript.match(/const KLAUDI = '([^']+)'/)[1];
+  const mail = b => fetch(ziel, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) });
+  assert.equal((await mail({ v: 2, nachrichten: [] })).status, 200);
+  v = await status();
+  assert.equal(v.gmail.an, true); assert.ok(v.gmail.zuletzt > Date.now() - 60000); assert.equal(v.gmail.skriptAlt, false);
+  assert.equal((await mail({ nachrichten: [] })).status, 200);
+  assert.equal((await status()).gmail.skriptAlt, true, 'Skript ohne Version gilt als alt');
+  r = await json('/api/trennen', { token: t, body: { art: 'gmail' } });
+  assert.equal(r.d.verbindungen.gmail.an, false);
+  assert.equal((await mail({ v: 2, nachrichten: [] })).status, 410);
+
+  // Unipile: Trennen löscht den Webhook bei Unipile, Zustellungen und Senden über Unipile hören auf
+  v = await status();
+  assert.equal(v.unipile.eingerichtet, true); assert.equal(v.unipile.an, true); assert.ok(v.unipile.zuletzt > 0, 'letzte Zustellung vermerkt');
+  assert.equal(A.upHooks.length, 1);
+  const hookPfad = new URL(A.upHooks[0].url).pathname;
+  r = await json('/api/trennen', { token: t, body: { art: 'unipile' } });
+  assert.equal(r.status, 200, JSON.stringify(r.d)); assert.equal(r.d.warnung, undefined);
+  assert.equal(A.upHooks.length, 0, 'Webhook bei Unipile gelöscht');
+  assert.ok(A.unipile.some(x => x.method === 'DELETE' && x.url.startsWith('/v2/webhooks/endpoints/we_')));
+  assert.equal(r.d.verbindungen.unipile.an, false);
+  assert.equal((await fetch(W.url + hookPfad, { method: 'POST', body: '{}' })).status, 404);
+  const vorher = A.unipile.length;
+  r = await json('/api/senden', { token: t, body: { an: '+49 170 1234567', text: 'Test', chat: '491701234567@s.whatsapp.net' } });
+  assert.notEqual(r.status, 200); assert.equal(A.unipile.slice(vorher).filter(x => /messages\/send|chats\/send/.test(x.url)).length, 0, 'nicht mehr über Unipile');
+  r = await json('/api/unipile', { token: t, body: {} });
+  assert.equal(r.status, 200); assert.equal(r.d.neu, true); assert.equal(A.upHooks.length, 1);
+  assert.equal((await status()).unipile.an, true);
+  assert.equal((await json('/api/senden', { token: t, body: { an: '+49 170 1234567', text: 'Test', chat: '491701234567@s.whatsapp.net' } })).status, 200);
+
+  // Twilio: Verbinden stellt die einzige Nummer auf klaudi um, Trennen sagt Anrufern „nicht aktiv“
+  v = await status();
+  assert.equal(v.twilio.eingerichtet, true); assert.deepEqual(v.twilio.nummern, [{ nummer: '+4989000111', klaudi: false }]);
+  r = await json('/api/twilio', { token: t, body: {} });
+  assert.equal(r.status, 200, JSON.stringify(r.d)); assert.equal(r.d.hinweis, undefined);
+  assert.equal(A.twNummern[0].voice_url, W.url + '/twilio/anruf'); assert.equal(A.twNummern[0].voice_method, 'POST');
+  assert.deepEqual(r.d.verbindungen.twilio.nummern, [{ nummer: '+4989000111', klaudi: true }]);
+  const anruf = { AccountSid: 'AC123', CallSid: 'CA9', From: '+491701234567', To: '+4989000111' };
+  r = await json('/api/trennen', { token: t, body: { art: 'twilio' } });
+  assert.equal(r.d.verbindungen.twilio.an, false);
+  let xml = await (await twilio('/twilio/anruf', anruf)).text();
+  assert.match(xml, /nicht aktiv/); assert.doesNotMatch(xml, /<Record/); assert.match(xml, /<Hangup\/>/);
+  const n = A.stt.length;
+  await twilio('/twilio/aufnahme?von=x', { AccountSid: 'AC123', CallSid: 'CA9', RecordingSid: 'RE9', RecordingUrl: A.url + '/2010-04-01/Accounts/AC123/Recordings/RE9', RecordingStatus: 'completed', RecordingDuration: '5' });
+  assert.equal(A.stt.length, n, 'getrennt: keine Aufnahme mehr');
+  r = await json('/api/twilio', { token: t, body: {} });
+  assert.equal(r.d.verbindungen.twilio.an, true);
+  xml = await (await twilio('/twilio/anruf', anruf)).text();
+  assert.match(xml, /<Record /);
+  assert.ok((await status()).twilio.zuletzt > Date.now() - 60000);
+  // mehrere Nummern: nichts automatisch umstellen, Hinweis
+  A.twNummern = [{ sid: 'PN2', phone_number: '+4930111', voice_url: '' }, { sid: 'PN3', phone_number: '+4940222', voice_url: '' }];
+  r = await json('/api/twilio', { token: t, body: {} });
+  assert.match(r.d.hinweis, /Mehrere Nummern/); assert.ok(A.twNummern.every(x => !x.voice_url));
+  A.twNummern = [];
+});

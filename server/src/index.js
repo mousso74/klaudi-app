@@ -83,6 +83,7 @@ export default {
     if (kal && req.method === 'GET') {
       const k = (await env.DB.prepare(`SELECT v FROM meta WHERE k = 'kal'`).first())?.v;
       if (!k || !gleich(kal[1], k)) return new Response('Nicht gefunden', { status: 404 });
+      await merke(env, 'kal_zuletzt', Date.now());
       return new Response(await kalenderIcs(env), { headers: { 'Content-Type': 'text/calendar; charset=utf-8', 'Cache-Control': 'no-cache' } });
     }
 
@@ -90,8 +91,10 @@ export default {
     const post = url.pathname.match(/^\/eingang\/mail\/([0-9a-f]{32,64})$/);
     if (post && req.method === 'POST') {
       const k = (await env.DB.prepare(`SELECT v FROM meta WHERE k = 'mail'`).first())?.v;
-      if (!k || !gleich(post[1], k)) return new Response('Nicht gefunden', { status: 404 });
-      const { nachrichten = [] } = await req.json().catch(() => ({}));
+      if (!k) return new Response('Getrennt', { status: 410 });
+      if (!gleich(post[1], k)) return new Response('Nicht gefunden', { status: 404 });
+      const { nachrichten = [], v = 1 } = await req.json().catch(() => ({}));
+      await merke(env, 'mail_zuletzt', JSON.stringify({ t: Date.now(), v: Number(v) || 1 }));
       let neu = 0;
       for (const n of nachrichten.slice(0, 50)) if (await mailAblegen(env, n)) neu++;
       return json({ ok: true, neu });
@@ -106,6 +109,7 @@ export default {
       const geheim = (await env.DB.prepare(`SELECT v FROM meta WHERE k = 'unipile_secret'`).first())?.v;
       if (geheim && !(await unipileSignaturOk(roh, req.headers.get('unipile-signature'), geheim))) return new Response('Signatur ungültig', { status: 401 });
       let d = {}; try { d = JSON.parse(roh); } catch {}
+      await merke(env, 'unipile_zuletzt', Date.now());
       if (d.type === 'message.new' && d.payload && (!env.UNIPILE_ACCOUNT_ID || d.account_id === env.UNIPILE_ACCOUNT_ID)) await unipileAblegen(env, d.account_id || env.UNIPILE_ACCOUNT_ID, d.payload);
       return new Response('ok');
     }
@@ -118,7 +122,11 @@ export default {
       if (!(await twilioSignaturOk(req.url, p, req.headers.get('x-twilio-signature'), env.TWILIO_TOKEN))) return new Response('Signatur ungültig', { status: 403 });
       if (p.AccountSid && p.AccountSid !== env.TWILIO_SID) return new Response('Falsches Konto', { status: 403 });
       const xml = t => new Response('<?xml version="1.0" encoding="UTF-8"?>' + t, { headers: { 'Content-Type': 'text/xml' } });
+      const aus = await env.DB.prepare(`SELECT v FROM meta WHERE k = 'twilio_aus'`).first();
+      if (aus && url.pathname === '/twilio/anruf') return xml('<Response><Say language="de-DE">Diese Mailbox ist derzeit nicht aktiv. Bitte versuchen Sie es später noch einmal. Auf Wiederhören.</Say><Hangup/></Response>');
+      if (aus && url.pathname === '/twilio/aufnahme') return new Response('ok');
       if (url.pathname === '/twilio/anruf') {
+        await merke(env, 'twilio_zuletzt', Date.now());
         const profil = (await lesen(env, 'einstellungen', 'profil'))?.obj || {};
         const ansage = profil.mailboxAnsage || `Guten Tag, Sie sind mit der Mailbox${profil.name ? ' von ' + profil.name : ''} verbunden. Bitte sprechen Sie nach dem Signalton. Ich melde mich zurück.`;
         const von = p.From || '';
@@ -232,7 +240,7 @@ export default {
       const { an, text, chat } = await req.json().catch(() => ({}));
       const to = nummer(an);
       if ((!to && !chat) || !text) return json({ fehler: 'Empfänger oder Text fehlt' }, 400);
-      if (env.UNIPILE_KEY && env.UNIPILE_ACCOUNT_ID) {
+      if (env.UNIPILE_KEY && env.UNIPILE_ACCOUNT_ID && !(await env.DB.prepare(`SELECT v FROM meta WHERE k = 'unipile_aus'`).first())) {
         // Antwort im bestehenden Chat, sonst neuen Chat mit der Nummer beginnen (Nutzer-ID: Nummer@s.whatsapp.net)
         const acc = encodeURIComponent(env.UNIPILE_ACCOUNT_ID);
         const r = chat
@@ -278,6 +286,7 @@ export default {
     // ---------- Unipile einrichten: Webhook-Endpunkt bei Unipile (v2) anlegen, Signatur-Geheimnis merken ----------
     if (url.pathname === '/api/unipile' && req.method === 'POST') {
       if (!env.UNIPILE_KEY || !env.UNIPILE_ACCOUNT_ID) return json({ fehler: 'Unipile ist auf dem Server noch nicht eingerichtet (UNIPILE_KEY, UNIPILE_ACCOUNT_ID).' }, 501);
+      await env.DB.prepare(`DELETE FROM meta WHERE k = 'unipile_aus'`).run();
       await env.DB.prepare(`INSERT OR IGNORE INTO meta (k, v) VALUES ('unipile', ?)`).bind(zufall(24)).run();
       const k = (await env.DB.prepare(`SELECT v FROM meta WHERE k = 'unipile'`).first()).v;
       const ziel = `${url.origin}/unipile/${k}`;
@@ -287,13 +296,55 @@ export default {
       const alle = Array.isArray(liste) ? liste : (liste.items || liste.data || []);
       const da = alle.find(w => w.url === ziel);
       const geheimDa = (await env.DB.prepare(`SELECT v FROM meta WHERE k = 'unipile_secret'`).first())?.v;
-      if (da && (geheimDa || !da.secret)) { if (da.secret) await merkeSecret(env, da.secret); return json({ ok: true, neu: false }); }
+      if (da && (geheimDa || !da.secret)) { if (da.secret) await merkeSecret(env, da.secret); await merke(env, 'unipile_an', 1); return json({ ok: true, neu: false }); }
       const r = await unipile(env, '/webhooks/endpoints/', { method: 'POST', body: JSON.stringify({ url: ziel, trigger_events: ['message.new'], account_ids: [env.UNIPILE_ACCOUNT_ID], description: 'klaudi' }) });
       const w = await r.json().catch(() => ({}));
       if (r.status === 401 || r.status === 403) return json({ fehler: unipileKeyFehler(r.status) }, 502);
       if (!r.ok) return json({ fehler: 'Unipile lehnt den Webhook ab: ' + JSON.stringify(w).slice(0, 300) }, 502);
       if (w.secret) await merkeSecret(env, w.secret);
+      await merke(env, 'unipile_an', 1);
       return json({ ok: true, neu: true });
+    }
+
+    // ---------- Verbindungen: Status aller Anbindungen und Trennen ----------
+    if (url.pathname === '/api/verbindungen' && req.method === 'GET') return json(await verbindungen(env, url.origin));
+
+    if (url.pathname === '/api/trennen' && req.method === 'POST') {
+      const { art } = await req.json().catch(() => ({}));
+      const weg = (...ks) => env.DB.batch(ks.map(k => env.DB.prepare('DELETE FROM meta WHERE k = ?').bind(k)));
+      let warnung = '';
+      if (art === 'kalender') await weg('kal', 'kal_zuletzt');
+      else if (art === 'gmail') await weg('mail', 'mail_zuletzt');
+      else if (art === 'unipile') {
+        if (env.UNIPILE_KEY) {
+          // Webhook-Endpunkte von klaudi bei Unipile löschen; klappt das nicht, nimmt klaudi trotzdem nichts mehr an (Schlüssel im Pfad ist weg)
+          const lr = await unipile(env, '/webhooks/endpoints').catch(() => null);
+          const liste = lr?.ok ? await lr.json().catch(() => ({})) : null;
+          const alle = Array.isArray(liste) ? liste : (liste?.items || liste?.data || []);
+          const unsere = alle.filter(w => String(w.url || '').startsWith(`${url.origin}/unipile/`));
+          for (const w of unsere) { const r = await unipile(env, `/webhooks/endpoints/${encodeURIComponent(w.id)}`, { method: 'DELETE' }).catch(() => null); if (!r?.ok) warnung = 'Der Webhook bei Unipile ließ sich nicht löschen, klaudi nimmt trotzdem nichts mehr an.'; }
+          if (!liste) warnung = lr && (lr.status === 401 || lr.status === 403) ? unipileKeyFehler(lr.status) + ' klaudi nimmt trotzdem nichts mehr an.' : 'Unipile war nicht erreichbar, klaudi nimmt trotzdem nichts mehr an.';
+        }
+        await weg('unipile', 'unipile_secret', 'unipile_an', 'unipile_zuletzt');
+        await merke(env, 'unipile_aus', 1);
+      } else if (art === 'twilio') await merke(env, 'twilio_aus', 1);
+      else return json({ fehler: 'Unbekannte Verbindung' }, 400);
+      return json({ ok: true, ...(warnung ? { warnung } : {}), verbindungen: await verbindungen(env, url.origin) });
+    }
+
+    // Twilio verbinden: Mailbox wieder aktiv, die (einzige) Nummer bei Twilio auf klaudi zeigen lassen
+    if (url.pathname === '/api/twilio' && req.method === 'POST') {
+      if (!env.TWILIO_SID || !env.TWILIO_TOKEN) return json({ fehler: 'Twilio ist auf dem Server noch nicht eingerichtet (TWILIO_SID, TWILIO_TOKEN).' }, 501);
+      await env.DB.prepare(`DELETE FROM meta WHERE k = 'twilio_aus'`).run();
+      const nr = await twilioNummern(env, url.origin);
+      let hinweis = '';
+      if (nr && !nr.some(n => n.klaudi)) {
+        if (nr.length === 1) {
+          const r = await twilioApi(env, `Accounts/${env.TWILIO_SID}/IncomingPhoneNumbers/${nr[0].sid}.json`, { method: 'POST', body: new URLSearchParams({ VoiceUrl: `${url.origin}/twilio/anruf`, VoiceMethod: 'POST' }) }).catch(() => null);
+          if (!r?.ok) hinweis = 'Die Nummer ließ sich nicht umstellen. Bitte in der Twilio-Konsole bei „A call comes in“ eintragen: ' + `${url.origin}/twilio/anruf`;
+        } else hinweis = nr.length ? 'Mehrere Nummern bei Twilio. Bitte bei der gewünschten Nummer unter „A call comes in“ eintragen: ' + `${url.origin}/twilio/anruf` : 'Bei Twilio ist noch keine Nummer gekauft.';
+      }
+      return json({ ok: true, ...(hinweis ? { hinweis } : {}), verbindungen: await verbindungen(env, url.origin) });
     }
 
     if (url.pathname === '/api/status') return json({ ok: true, version: 5, claude: !!env.ANTHROPIC_API_KEY, abschreiben: !!(env.AI || env.STT_URL), whatsapp: waDa(env), unipile: !!(env.UNIPILE_KEY && env.UNIPILE_ACCOUNT_ID), twilio: !!(env.TWILIO_SID && env.TWILIO_TOKEN) });
@@ -437,6 +488,7 @@ export function mailSkript(ziel) {
 // Einmal einrichten: Funktion „einrichten“ auswählen, Ausführen, Zugriff erlauben. Danach läuft es alle 5 Minuten.
 const KLAUDI = '${ziel}';
 const SUCHE = 'in:inbox -category:promotions -category:social -category:forums';
+const VERSION = 2;
 
 function einrichten() {
   ScriptApp.getProjectTriggers().forEach(t => ScriptApp.deleteTrigger(t));
@@ -451,6 +503,7 @@ function abholen() {
   const jetzt = Math.floor(Date.now() / 1000);
   const ich = Session.getActiveUser().getEmail().toLowerCase();
   const threads = GmailApp.search(SUCHE + ' after:' + (seit - 600), 0, 50);
+  let gemeldet = false;
   for (const th of threads) for (const m of th.getMessages()) {
     if (m.getDate().getTime() / 1000 < seit - 600) continue;
     const von = m.getFrom(), email = ((von.match(/<([^>]+)>/) || [])[1] || von).trim().toLowerCase();
@@ -458,12 +511,51 @@ function abholen() {
     const anhaenge = m.getAttachments({ includeInlineImages: false }).filter(a => a.getSize() < 8 * 1024 * 1024).slice(0, 5)
       .map(a => ({ name: a.getName(), mime: a.getContentType(), daten: Utilities.base64Encode(a.getBytes()) }));
     const n = { id: m.getId(), von: von.replace(/<[^>]+>/, '').replace(/"/g, '').trim(), email, cc: m.getCc(), betreff: m.getSubject(), text: m.getPlainBody().slice(0, 12000), zeit: m.getDate().toISOString(), anhaenge };
-    const r = UrlFetchApp.fetch(KLAUDI, { method: 'post', contentType: 'application/json', payload: JSON.stringify({ nachrichten: [n] }), muteHttpExceptions: true });
-    if (r.getResponseCode() !== 200) throw new Error('klaudi antwortet nicht: ' + r.getResponseCode());
+    if (!senden([n])) return;
+    gemeldet = true;
   }
+  if (!gemeldet && !senden([])) return; // kurz melden, damit klaudi sieht, dass das Skript läuft
   props.setProperty('seit', String(jetzt));
 }
+
+function senden(nachrichten) {
+  const r = UrlFetchApp.fetch(KLAUDI, { method: 'post', contentType: 'application/json', payload: JSON.stringify({ v: VERSION, nachrichten }), muteHttpExceptions: true });
+  const code = r.getResponseCode();
+  if (code === 404 || code === 410) { // in klaudi getrennt: Skript schaltet sich selbst ab
+    ScriptApp.getProjectTriggers().forEach(t => ScriptApp.deleteTrigger(t));
+    return false;
+  }
+  if (code !== 200) throw new Error('klaudi antwortet nicht: ' + code);
+  return true;
+}
 `;
+}
+
+// ---------- Verbindungen ----------
+const merke = (env, k, v) => env.DB.prepare('INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)').bind(k, String(v)).run();
+function twilioApi(env, pfad, opt = {}) {
+  const basis = env.TWILIO_API || 'https://api.twilio.com/2010-04-01/';
+  return fetch(basis.replace(/\/?$/, '/') + pfad, { ...opt, headers: { Authorization: 'Basic ' + btoa(`${env.TWILIO_SID}:${env.TWILIO_TOKEN}`), accept: 'application/json', ...(opt.headers || {}) } });
+}
+// Nummern im Twilio-Konto und ob sie auf klaudi zeigen (null, wenn Twilio nicht erreichbar)
+async function twilioNummern(env, origin) {
+  const r = await twilioApi(env, `Accounts/${env.TWILIO_SID}/IncomingPhoneNumbers.json`).catch(() => null);
+  if (!r?.ok) return null;
+  const d = await r.json().catch(() => ({}));
+  return (d.incoming_phone_numbers || []).map(n => ({ sid: n.sid, nummer: n.phone_number, klaudi: String(n.voice_url || '') === `${origin}/twilio/anruf` }));
+}
+async function verbindungen(env, origin) {
+  const m = Object.fromEntries((await env.DB.prepare(`SELECT k, v FROM meta WHERE k IN ('kal','kal_zuletzt','mail','mail_zuletzt','unipile_secret','unipile_an','unipile_zuletzt','twilio_aus','twilio_zuletzt')`).all()).results.map(z => [z.k, z.v]));
+  const zahl = v => v ? Number(v) : null;
+  let mz = null; try { mz = m.mail_zuletzt ? JSON.parse(m.mail_zuletzt) : null; } catch {}
+  const twilioDa = !!(env.TWILIO_SID && env.TWILIO_TOKEN);
+  const nummern = twilioDa && !m.twilio_aus ? await twilioNummern(env, origin) : null;
+  return {
+    kalender: { an: !!m.kal, zuletzt: zahl(m.kal_zuletzt) },
+    gmail: { an: !!m.mail, zuletzt: mz?.t || null, skriptAlt: !!(m.mail && mz && mz.v < 2) },
+    unipile: { eingerichtet: !!(env.UNIPILE_KEY && env.UNIPILE_ACCOUNT_ID), an: !!(env.UNIPILE_KEY && env.UNIPILE_ACCOUNT_ID && (m.unipile_an || m.unipile_secret)), zuletzt: zahl(m.unipile_zuletzt) },
+    twilio: { eingerichtet: twilioDa, an: twilioDa && !m.twilio_aus, zuletzt: zahl(m.twilio_zuletzt), nummern: nummern && nummern.map(({ nummer, klaudi }) => ({ nummer, klaudi })) },
+  };
 }
 
 // ---------- Unipile (WhatsApp über verknüpftes Gerät) ----------

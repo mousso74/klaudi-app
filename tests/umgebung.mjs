@@ -18,7 +18,7 @@ const freierPort = () => new Promise(ok => { const s = http.createServer(); s.li
 // Attrappe für api.anthropic.com und graph.facebook.com
 export async function attrappe() {
   const port = await freierPort();
-  const a = { port, url: `http://127.0.0.1:${port}`, claude: [], graph: [], stt: [], unipile: [], upHooks: [], twilio: [], sttText: 'Hallo, hier ist Berger, bitte zurückrufen.', claudeAntwort: null };
+  const a = { port, url: `http://127.0.0.1:${port}`, claude: [], graph: [], stt: [], unipile: [], upHooks: [], twilio: [], twNummern: [], sttText: 'Hallo, hier ist Berger, bitte zurückrufen.', claudeAntwort: null };
   a.server = http.createServer(async (req, res) => {
     let body = ''; for await (const c of req) body += c;
     const send = (status, obj, typ = 'application/json') => { res.writeHead(status, { 'content-type': typ, 'request-id': 'req_test' }); res.end(typeof obj === 'string' || Buffer.isBuffer(obj) ? obj : JSON.stringify(obj)); };
@@ -35,6 +35,7 @@ export async function attrappe() {
       // a.upAccountKey: Key ist ein Account API Key → Webhooks verboten (wie Unipile v2)
       if (a.upAccountKey && u === '/v2/webhooks/endpoints') return send(403, { status: 403, type: 'errors/insufficient_permissions', title: 'Forbidden' });
       if (u === '/v2/webhooks/endpoints' && req.method === 'GET') return send(200, { object: 'WebhookEndpointList', items: a.upHooks.map(({ secret, ...h }) => h) });
+      if (/^\/v2\/webhooks\/endpoints\/[^/]+$/.test(u) && req.method === 'DELETE') { const id = decodeURIComponent(u.split('/').pop()); a.upHooks = a.upHooks.filter(h => h.id !== id); return send(200, { object: 'WebhookEndpointDeleted', id }); }
       if (u === '/v2/webhooks/endpoints' && req.method === 'POST') { const h = { object: 'WebhookEndpoint', id: 'we_' + (a.upHooks.length + 1), secret: 'whsec-test-geheim', enabled: true, ...JSON.parse(body) }; a.upHooks.push(h); return send(200, h); }
       if (/\/attachments\/att_audio$/.test(u)) return send(200, crypto.randomBytes(40 * 1024), 'audio/ogg');
       if (/\/attachments\/att_img$/.test(u)) return send(200, crypto.randomBytes(20 * 1024), 'image/jpeg');
@@ -46,6 +47,9 @@ export async function attrappe() {
     if (req.url.startsWith('/2010-04-01/')) { // Twilio-Aufnahme
       a.twilio.push({ url: req.url, headers: req.headers });
       if (req.headers.authorization !== 'Basic ' + Buffer.from('AC123:twilio-token').toString('base64')) return send(401, { message: 'auth' });
+      if (req.url === '/2010-04-01/Accounts/AC123/IncomingPhoneNumbers.json') return send(200, { incoming_phone_numbers: a.twNummern });
+      const pn = req.url.match(/^\/2010-04-01\/Accounts\/AC123\/IncomingPhoneNumbers\/(PN\w+)\.json$/);
+      if (pn && req.method === 'POST') { const n = a.twNummern.find(x => x.sid === pn[1]); if (!n) return send(404, {}); const f = new URLSearchParams(body); n.voice_url = f.get('VoiceUrl'); n.voice_method = f.get('VoiceMethod'); return send(200, n); }
       return send(200, crypto.randomBytes(30 * 1024), 'audio/mpeg');
     }
     if (req.url === '/stt') { const b = JSON.parse(body || '{}'); a.stt.push(b); return send(200, { text: a.sttText }); }

@@ -179,6 +179,26 @@ test('Zwei iPhones: Anmeldung, Startpaket, Sync, Löschen, WhatsApp, Claude übe
   assert.match(JSON.stringify(A.claude.slice(vorMail).map(x => x.body.messages)), /E-Mail erika@example.com/);
   A.claudeAntwort = () => VORLAGE;
 
+  // Verbindungen in den Einstellungen: Stand je Anbindung sichtbar, Kalender lässt sich trennen
+  await a.p.click('#f-mehr'); await a.p.click('#blatt [data-m="einst"]');
+  await sichtbar(a.p, '#verb .verb[data-art="kalender"] .verb-stand.an');
+  assert.match(await a.p.textContent('#verb .verb[data-art="kalender"]'), /Zuletzt vom iPhone abgerufen/);
+  const gm = await a.p.textContent('#verb .verb[data-art="gmail"]');
+  assert.match(gm, /Verbunden/); assert.match(gm, /zuletzt gemeldet/); assert.match(gm, /ältere Fassung/, 'Mail ohne Skriptversion → Hinweis');
+  assert.match(await a.p.textContent('#verb .verb[data-art="unipile"]'), /Auf dem Server nicht eingerichtet/);
+  assert.match(await a.p.textContent('#verb .verb[data-art="twilio"]'), /Auf dem Server nicht eingerichtet/);
+  assert.equal(await a.p.locator('#verb .verb[data-art="unipile"] button').count(), 0);
+  await a.p.click('#verb [data-a="verb-trennen"][data-art="kalender"]');
+  await a.p.locator('#verb .verb[data-art="kalender"] [data-a="verb-trennen"]').waitFor({ state: 'detached', timeout: 5000 });
+  assert.match(await a.p.textContent('#verb .verb[data-art="kalender"] [data-a="kal-abo"]'), /Verbinden/);
+  assert.equal(await a.p.locator('#verb .verb[data-art="kalender"] .verb-stand.an').count(), 0);
+  await text(a.p, 'iPhone-Kalender getrennt');
+  assert.equal((await fetch(abo)).status, 404, 'Abo-Link nach dem Trennen ungültig');
+  await a.p.click('#verb [data-a="verb-trennen"][data-art="gmail"]');
+  await a.p.locator('#verb .verb[data-art="gmail"] [data-a="verb-trennen"]').waitFor({ state: 'detached', timeout: 5000 });
+  assert.equal((await fetch(ziel, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"v":2,"nachrichten":[]}' })).status, 410);
+  await a.p.click('#blatt [data-a="zu"]');
+
   // Abmelden auf B → Anmeldung erscheint, Sitzung ist ungültig
   await b.p.click('#f-mehr'); await b.p.click('#blatt [data-m="einst"]');
   await b.p.click('#e-abmelden');

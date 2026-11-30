@@ -189,6 +189,16 @@ textarea.entwurf{width:100%;border:1.5px solid var(--o);outline:0;resize:vertica
 .quellen{margin-top:8px}
 .schalter{display:flex;gap:10px;align-items:flex-start;margin:10px 0;font-size:.95em}
 .schalter input{width:22px;height:22px;flex:0 0 22px;accent-color:var(--o);margin:0}
+.verb{padding:10px 0;border-bottom:1px solid var(--rand)}
+.verb-kopf{display:flex;align-items:center;gap:8px}
+.verb-kopf svg{width:20px;height:20px;flex:none}
+.verb-kopf b{flex:1}
+.verb-stand{font-size:.78em;padding:2px 8px;border-radius:99px;background:var(--fl);color:var(--l)}
+.verb-stand.an{background:#DDF3E4;color:#1E6B3A}
+.verb-text{margin:6px 0 0;font-size:.88em;color:var(--l)}
+.verb .knoepfe{margin-top:8px}
+.verb .hinweis{margin-top:6px}
+.verb [data-a="verb-trennen"]{color:var(--o-tief)}
 .sperre{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px solid var(--rand)}
 .banner{background:#E8F7EE;color:#14753c;border-radius:12px;padding:9px 12px;font-weight:600;margin-bottom:8px}
 #db-hinweis{position:fixed;left:12px;right:12px;top:calc(12px + var(--oben));z-index:50;background:var(--asphalt);color:#fff;border-radius:14px;padding:14px 16px;font-size:.95em;box-shadow:0 6px 24px rgba(0,0,0,.25);max-width:536px;margin:0 auto}

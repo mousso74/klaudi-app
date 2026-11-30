@@ -66,6 +66,15 @@ Twilio nimmt Anrufe an, spielt eine Ansage, nimmt auf; klaudi schreibt die Aufna
 
 Die Ansage lässt sich über das Feld `mailboxAnsage` in den Einstellungen ändern; Standard: „Guten Tag, Sie sind mit der Mailbox von <Name> verbunden …“.
 
+## Verbindungen verwalten
+
+In der App unter ••• → Einstellungen → „Verbindungen“ steht für iPhone-Kalender, Gmail, WhatsApp über Unipile und Mailbox über Twilio, ob sie verbunden sind und wann zuletzt etwas ankam. Jede Verbindung lässt sich dort verbinden und trennen:
+
+- Kalender trennen: Der Abo-Link wird ungültig. Das Abo auf dem iPhone zusätzlich löschen.
+- Gmail trennen: klaudi nimmt keine Mails mehr an. Das Skript (ab Fassung 2) schaltet sich beim nächsten Lauf selbst ab. Eine ältere Fassung zeigt die App an, dann das Skript einmal neu einfügen.
+- Unipile trennen: Der Webhook bei Unipile wird gelöscht, Antworten gehen nicht mehr über Unipile raus. Das WhatsApp-Konto bleibt bei Unipile verknüpft.
+- Twilio verbinden: Gibt es genau eine Nummer im Twilio-Konto, stellt klaudi deren Anruf-Webhook selbst auf `/twilio/anruf`. Trennen: Anrufer hören „Diese Mailbox ist derzeit nicht aktiv“; die Rufumleitung am iPhone ausschalten.
+
 ## Kosten
 
 Cloudflare Workers und D1 im kostenlosen Plan: 100.000 Anfragen pro Tag, 5 Mio. gelesene und 100.000 geschriebene Zeilen pro Tag, 5 GB Speicher. Für eine Person mit mehreren Geräten reicht das deutlich.

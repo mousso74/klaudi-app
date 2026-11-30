@@ -6,7 +6,7 @@ import { demoDaten } from './demo.js';
 import { vormerken, allesVormerken, anmelden, abgleichen, nehmen, lokalBehalten } from './sync.js';
 import { SERVER } from './config.js';
 
-const APP_VERSION = '1.6.1';
+const APP_VERSION = '1.7.0';
 const $ = s => document.querySelector(s);
 // Vorlesen mit der in den Einstellungen gewählten Stimme und dem Tempo dieses Geräts
 const vorlesen = (text, opt = {}) => vorlesenRoh(text, { stimme: S.einst.stimme || '', tempo: S.einst.tempo || 1, ...opt });
@@ -885,9 +885,7 @@ function einstellungenBlatt() {
     <label class="feld"><span>Tempo</span><input id="e-tempo" type="range" min="0.8" max="1.3" step="0.05" value="${e.tempo || 1}"></label>
     <div class="knoepfe"><button class="knopf" id="e-probe">${ic('i-laut')}Probe hören</button></div>
     <p class="hinweis" id="e-stimme-hinweis">Am natürlichsten klingen die kostenlosen Premium-Stimmen: iPhone-Einstellungen → Bedienungshilfen → Gesprochene Inhalte → Stimmen → Deutsch, dort z.B. „Anna (Premium)“ oder „Helena (Erweitert)“ laden. Danach hier auswählen.</p>
-    ${verbunden() && S.einst.unipile ? `<div class="knoepfe"><button class="knopf" data-a="unipile">${ic('i-wa')}WhatsApp über Unipile empfangen</button></div>` : ''}
-    ${verbunden() ? `<div class="knoepfe"><button class="knopf" data-a="gmail">${ic('i-mail')}Gmail verbinden</button></div><p class="hinweis">Neue Mails aus deinem Posteingang kommen von selbst in klaudi, Mailbox-Nachrichten als Mail mit Aufnahme werden abgeschrieben.</p>` : ''}
-    ${verbunden() ? `<div class="knoepfe"><button class="knopf" data-a="kal-abo">${ic('i-kal')}iPhone-Kalender abonnieren</button></div><p class="hinweis">Mit Abo erinnert der iPhone-Kalender an Termine und stellt die Abendfrage.</p>` : ''}
+    ${verbunden() ? `<h3>Verbindungen</h3><div id="verb"><p class="hinweis">Lade den Stand vom Server …</p></div>` : ''}
     <h3>Nicht speichern</h3>
     ${(e.gesperrt || []).length ? (e.gesperrt || []).map((g, i) => `<div class="sperre"><span>${esc(g.name || g.tel || g.email)}${g.name && (g.tel || g.email) ? ' · ' + esc(g.tel || g.email) : ''}</span><button class="knopf klein" data-a="sperre-weg" data-i="${i}">Wieder speichern</button></div>`).join('') : '<p class="hinweis">Von niemandem ausgeschlossen. Über „Nicht speichern“ an einer Nachricht lässt sich ein Absender ausschließen.</p>'}
     <h3>Konto</h3>
@@ -913,6 +911,7 @@ function einstellungenBlatt() {
     if (!liste.length) $('#e-stimme-hinweis').textContent = 'Auf diesem Gerät gibt es keine deutsche Stimme. ' + $('#e-stimme-hinweis').textContent;
     else if (!liste.some(v => /premium|erweitert|enhanced/i.test(v.name))) $('#e-stimme-hinweis').classList.add('warn');
   });
+  if (verbunden()) verbindungenLaden();
   $('#e-probe').onclick = () => { if (liestVor()) return vorlesenStopp(); if (!vorlesenRoh('Guten Morgen. Erika Elektro schreibt: Das Kabel im Erdgeschoss liegt, die Abnahme kann am Freitag um acht Uhr kommen.', { stimme: $('#e-stimme').value, tempo: $('#e-tempo').value })) toast('Vorlesen geht auf diesem Gerät nicht.'); };
   const abendLesen = () => { const an = $('#e-abend').checked, uhrzeit = $('#e-abend-zeit').value || '18:30', a = S.einst.abendfrage || {}; return { an, uhrzeit, seit: an && a.an && a.seit ? a.seit : isoTag(new Date()) }; };
   $('#e-ok').onclick = async () => { await einstSpeichern(lies()); toast('Gespeichert.'); blattZu(); render(); };
@@ -1054,7 +1053,7 @@ setInterval(() => { if (document.visibilityState === 'visible') synchronisieren(
 // ---------- WhatsApp direkt: der Server legt Nachrichten als Eingang ab, ein Gerät ordnet sie ein ----------
 async function worker(pfad, opt = {}) {
   const r = await fetch(S.einst.server + pfad, { ...opt, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + (S.einst.token || ''), ...(opt.headers || {}) } });
-  if (!r.ok) throw new Error(`Server ${r.status}: ${await r.text()}`);
+  if (!r.ok) { const t = await r.text(); let f = ''; try { f = JSON.parse(t).fehler; } catch {} throw new Error(f || `Server ${r.status}: ${t}`); }
   return r.json();
 }
 const fremdGenommen = new Set();
@@ -1117,6 +1116,65 @@ async function kalenderAbo() {
       <div class="knoepfe"><a class="knopf ja" href="${esc(url.replace(/^https?:/, 'webcal:'))}">${ic('i-kal')}Abonnieren</a></div>
       <p class="hinweis">Der Link ist geheim und gehört nur dir. Erinnerungen zeigt das iPhone bei Abos nur, wenn unter Einstellungen → Kalender → Accounts → Abonnierte Kalender „Hinweise entfernen“ aus ist.</p>`);
   } catch (err) { toast(err.message, 5000); }
+}
+
+// ---------- Verbindungen: Stand je Anbindung, Verbinden und Trennen ----------
+const VERB = {
+  kalender: { name: 'iPhone-Kalender', icon: 'i-kal', zweck: 'Termine aus klaudi im iPhone-Kalender, mit Erinnerung und Abendfrage.', verbinden: 'kal-abo',
+    trennen: 'Der Abo-Link wird ungültig. Das Abo bitte auch auf dem iPhone löschen: Einstellungen → Apps → Kalender → Kalender-Accounts → Abonnierte Kalender.' },
+  gmail: { name: 'Gmail', icon: 'i-mail', zweck: 'Neue Mails kommen von selbst in klaudi, Mailbox-Aufnahmen per Mail werden abgeschrieben.', verbinden: 'gmail',
+    trennen: 'klaudi nimmt keine Mails mehr an, das Skript schaltet sich beim nächsten Lauf selbst ab.' },
+  unipile: { name: 'WhatsApp über Unipile', icon: 'i-wa', zweck: 'WhatsApp-Nachrichten kommen von selbst in klaudi, Antworten gehen im selben Chat raus.', verbinden: 'unipile',
+    trennen: 'klaudi empfängt und sendet nicht mehr über Unipile. Das WhatsApp-Konto bleibt bei Unipile verknüpft, das Abo kündigst du im Unipile-Dashboard.' },
+  twilio: { name: 'Mailbox über Twilio', icon: 'i-tel', zweck: 'Anrufer sprechen auf die klaudi-Mailbox, die Aufnahme wird abgeschrieben.', verbinden: 'twilio-verbinden',
+    trennen: 'Anrufer hören dann „Diese Mailbox ist derzeit nicht aktiv“. Die Rufumleitung am iPhone bitte auch ausschalten.' },
+};
+let verbStand = null;
+async function verbindungenLaden() {
+  try { verbStand = await worker('/api/verbindungen'); } catch (err) { const v = $('#verb'); if (v) v.innerHTML = `<p class="hinweis warn">Stand nicht abrufbar: ${esc(err.message)}</p>`; return; }
+  verbZeichnen();
+}
+function verbZeichnen() {
+  const box = $('#verb'); if (!box || !verbStand) return;
+  const wann = z => z ? zeitKurz(new Date(z).toISOString()) : '';
+  const zeile = (art, an, text, knoepfe, warn = '') => `<div class="verb" data-art="${art}">
+    <div class="verb-kopf">${ic(VERB[art].icon)}<b>${VERB[art].name}</b><span class="verb-stand ${an ? 'an' : ''}">${an ? 'Verbunden' : 'Nicht verbunden'}</span></div>
+    <p class="verb-text">${esc(text)}</p>${warn ? `<p class="hinweis warn">${esc(warn)}</p>` : ''}
+    ${knoepfe ? `<div class="knoepfe">${knoepfe}</div>` : ''}</div>`;
+  const kn = (a, t, art) => `<button class="knopf klein" data-a="${a}"${art ? ` data-art="${art}"` : ''}>${t}</button>`;
+  const { kalender: k, gmail: g, unipile: u, twilio: tw } = verbStand;
+  let h = '';
+  h += zeile('kalender', k.an, k.an ? (k.zuletzt ? `Zuletzt vom iPhone abgerufen: ${wann(k.zuletzt)}.` : 'Noch nicht vom iPhone abgerufen. Abo-Link öffnen und „Abonnieren“ tippen.') : VERB.kalender.zweck,
+    k.an ? kn('kal-abo', 'Abo-Link') + kn('verb-trennen', 'Trennen', 'kalender') : kn('kal-abo', 'Verbinden'));
+  h += zeile('gmail', g.an, g.an ? (g.zuletzt ? `Skript hat sich zuletzt gemeldet: ${wann(g.zuletzt)}.` : 'Das Skript hat sich noch nicht gemeldet.') : VERB.gmail.zweck,
+    g.an ? kn('gmail', 'Skript') + kn('verb-trennen', 'Trennen', 'gmail') : kn('gmail', 'Verbinden'),
+    g.skriptAlt ? 'Dein Skript ist eine ältere Fassung, die sich beim Trennen nicht selbst abschaltet. Bitte über „Skript“ einmal neu einfügen.' : '');
+  h += zeile('unipile', u.an, !u.eingerichtet ? 'Auf dem Server nicht eingerichtet (UNIPILE_KEY, UNIPILE_ACCOUNT_ID).' : u.an ? (u.zuletzt ? `Letzte Nachricht über Unipile: ${wann(u.zuletzt)}.` : 'Noch keine Nachricht über Unipile.') : VERB.unipile.zweck,
+    !u.eingerichtet ? '' : u.an ? kn('verb-trennen', 'Trennen', 'unipile') : kn('unipile', 'Verbinden'));
+  const nr = tw.nummern, unsere = (nr || []).filter(n => n.klaudi).map(n => n.nummer);
+  const twText = !tw.eingerichtet ? 'Auf dem Server nicht eingerichtet (TWILIO_SID, TWILIO_TOKEN).' : !tw.an ? VERB.twilio.zweck
+    : nr && !nr.length ? 'Bei Twilio ist noch keine Nummer gekauft.' : nr && !unsere.length ? `Nummer ${nr.map(n => n.nummer).join(', ')} leitet noch nicht an klaudi.`
+    : (unsere.length ? `Nummer ${unsere.join(', ')}. ` : '') + (tw.zuletzt ? `Letzter Anruf: ${wann(tw.zuletzt)}.` : 'Noch kein Anruf.');
+  h += zeile('twilio', tw.an && (!nr || unsere.length > 0), twText,
+    !tw.eingerichtet ? '' : tw.an ? (nr && nr.length && !unsere.length ? kn('twilio-verbinden', 'Nummer verbinden') : '') + kn('verb-trennen', 'Trennen', 'twilio') : kn('twilio-verbinden', 'Verbinden'));
+  box.innerHTML = h;
+}
+async function verbTrennen(art) {
+  const v = VERB[art]; if (!v) return;
+  if (!confirm(`${v.name} trennen?\n\n${v.trennen}`)) return;
+  try {
+    const d = await worker('/api/trennen', { method: 'POST', body: JSON.stringify({ art }) });
+    verbStand = d.verbindungen; verbZeichnen();
+    if (art === 'kalender') S.einst = await einstellungenSpeichern({ ...S.einst, kalenderAbo: false });
+    toast(`${v.name} getrennt.${d.warnung ? ' ' + d.warnung : ''}`, d.warnung ? 10000 : 4000);
+  } catch (err) { toast(err.message, 8000); }
+}
+async function twilioVerbinden() {
+  try {
+    const d = await worker('/api/twilio', { method: 'POST', body: '{}' });
+    verbStand = d.verbindungen; verbZeichnen();
+    toast(d.hinweis || 'Mailbox ist verbunden.', d.hinweis ? 12000 : 4000);
+  } catch (err) { toast(err.message, 8000); }
 }
 
 // Gmail verbinden: fertiges Apps-Script, läuft im eigenen Google-Konto
@@ -1195,7 +1253,9 @@ document.addEventListener('click', async ev => {
       await einstSpeichern({ ...S.einst, gesperrt: g }); blattZu(); einstellungenBlatt(); toast('Wird wieder gespeichert.'); break;
     }
     case 'gmail': gmailVerbinden(); break;
-    case 'unipile': try { const d = await worker('/api/unipile', { method: 'POST', body: '{}' }); toast(d.neu ? 'Unipile ist verbunden. Neue WhatsApp-Nachrichten kommen jetzt von selbst.' : 'Unipile war schon verbunden.', 4000); } catch (err) { toast(err.message, 12000); } break;
+    case 'unipile': try { const d = await worker('/api/unipile', { method: 'POST', body: '{}' }); toast(d.neu ? 'Unipile ist verbunden. Neue WhatsApp-Nachrichten kommen jetzt von selbst.' : 'Unipile war schon verbunden.', 4000); if ($('#verb')) verbindungenLaden(); } catch (err) { toast(err.message, 12000); } break;
+    case 'verb-trennen': verbTrennen(b.dataset.art); break;
+    case 'twilio-verbinden': twilioVerbinden(); break;
     case 'abend-ja': await einstSpeichern({ ...S.einst, abendfrageTag: isoTag(new Date()) }); render(); sprechModus(); break;
     case 'abend-nein': await einstSpeichern({ ...S.einst, abendfrageTag: isoTag(new Date()) }); render(); break;
     case 'kal-abo': kalenderAbo(); break;
