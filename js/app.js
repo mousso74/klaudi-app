@@ -2,12 +2,12 @@ import { db, einstellungen, einstellungenSpeichern, neueId, exportieren, importi
 import { ordnen, ueberarbeiten, sprechen, schluesselTesten, fehlerText, standFortschreiben, STANDARD_MODELL, STANDARD_STIL } from './ki.js';
 import { regelZuordnung, ausgehendZuordnung, zone, treffer, e164, kollisionen, kontaktVorschlaege, gleicheNummer, nummernVon, adressenVon, hatNummer, hatAdresse, doppelteFinden, zielVonPaar, kontakteVereinen, kurznamen, kurznamenVorschlag, beteiligteEinmalig, kontaktDatenImText } from './rechnen.js';
 import { standVeraltet, zaehltFuerStand, STAND_THEMEN } from './stand.js';
-import { esc, KANAELE, ROLLEN, kuerzel, zeitKurz, isoTag, langDatum, wt, terminStart, sendeLink, bildVerkleinern, ics, dateiTeilenOderLaden, spracheStarten, vorlesen as vorlesenRoh, vorlesenStopp, liestVor, deutscheStimmen, stimmenLaden } from './hilfen.js';
+import { esc, KANAELE, ROLLEN, kuerzel, zeitKurz, isoTag, langDatum, wt, terminStart, sendeLink, bildVerkleinern, ics, dateiTeilenOderLaden, spracheStarten, vorlesen as vorlesenRoh, vorlesenStopp, liestVor, deutscheStimmen, stimmenLaden, stimmQualitaet, stimmName } from './hilfen.js';
 import { demoDaten } from './demo.js';
 import { vormerken, allesVormerken, anmelden, abgleichen, nehmen, lokalBehalten } from './sync.js';
 import { SERVER } from './config.js';
 
-const APP_VERSION = '1.9.3';
+const APP_VERSION = '1.9.4';
 const $ = s => document.querySelector(s);
 // Vorlesen mit der in den Einstellungen gewählten Stimme und dem Tempo dieses Geräts
 const vorlesen = (text, opt = {}) => vorlesenRoh(text, { stimme: S.einst.stimme || '', tempo: S.einst.tempo || 1, ...opt });
@@ -1195,9 +1195,10 @@ function einstellungenBlatt() {
   const lies = () => ({ ...S.einst, name: $('#e-name').value.trim(), firma: $('#e-firma').value.trim(), rolle: $('#e-rolle').value, signatur: $('#e-sig').value.trim(), stil: $('#e-stil').value.trim() === STANDARD_STIL ? '' : $('#e-stil').value.trim(), apiKey: $('#e-key') ? $('#e-key').value.trim() : S.einst.apiKey, modell: $('#e-modell').value.trim() || STANDARD_MODELL, effort: $('#e-effort').value, vorlesenAuto: $('#e-vorlesen').checked, stimme: $('#e-stimme').value, tempo: Number($('#e-tempo').value) || 1, abendfrage: abendLesen() });
   stimmenLaden().then(liste => {
     const sel = $('#e-stimme'); if (!sel) return;
-    sel.innerHTML = '<option value="">Automatisch: beste deutsche Stimme</option>' + liste.map(v => `<option value="${esc(v.voiceURI)}" ${v.voiceURI === S.einst.stimme ? 'selected' : ''}>${esc(v.name)}${/premium|erweitert|enhanced/i.test(v.name) ? '' : ' (Standard)'}</option>`).join('');
+    sel.innerHTML = '<option value="">Automatisch: beste deutsche Stimme</option>' + liste.map((v, i) => { const n = stimmName(v), gleich = liste.filter(x => stimmName(x) === n), nr = gleich.length > 1 ? ' ' + (gleich.indexOf(v) + 1) : '';
+      return `<option value="${esc(v.voiceURI)}" ${v.voiceURI === S.einst.stimme ? 'selected' : ''}>${esc(n + nr)}</option>`; }).join('');
     if (!liste.length) $('#e-stimme-hinweis').textContent = 'Auf diesem Gerät gibt es keine deutsche Stimme. ' + $('#e-stimme-hinweis').textContent;
-    else if (!liste.some(v => /premium|erweitert|enhanced/i.test(v.name))) $('#e-stimme-hinweis').classList.add('warn');
+    else if (!liste.some(v => stimmQualitaet(v))) $('#e-stimme-hinweis').classList.add('warn');
   });
   if (verbunden()) verbindungenLaden();
   $('#e-probe').onclick = () => { if (liestVor()) return vorlesenStopp(); if (!vorlesenRoh('Guten Morgen. Erika Elektro schreibt: Das Kabel im Erdgeschoss liegt, die Abnahme kann am Freitag um acht Uhr kommen.', { stimme: $('#e-stimme').value, tempo: $('#e-tempo').value })) toast('Vorlesen geht auf diesem Gerät nicht.'); };

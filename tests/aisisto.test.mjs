@@ -269,7 +269,8 @@ test('Suche über Name, Straße, Nummer; Archiv; Abendfrage; Einstellungen', asy
 const SPRACHE = () => {
   window.__gesagt = []; window.__stopp = 0;
   const stimmen = [{ name: 'Samantha', lang: 'en-US', voiceURI: 'sam' }, { name: 'Anna', lang: 'de-DE', voiceURI: 'com.apple.voice.compact.de-DE.Anna' },
-    { name: 'Anna (Premium)', lang: 'de-DE', voiceURI: 'com.apple.voice.premium.de-DE.Anna' }, { name: 'Markus', lang: 'de-DE', voiceURI: 'markus' }];
+    { name: 'Anna', lang: 'de-DE', voiceURI: 'com.apple.voice.premium.de-DE.Anna' }, { name: 'Markus', lang: 'de-DE', voiceURI: 'markus' },
+    { name: 'Helena', lang: 'de-DE', voiceURI: 'com.apple.voice.compact.de-DE.Helena' }, { name: 'Helena', lang: 'de-DE', voiceURI: 'com.apple.speech.synthesis.voice.helena' }];
   window.SpeechSynthesisUtterance = class { constructor(t) { this.text = t; } };
   const ss = { getVoices: () => stimmen, speak: u => { window.__gesagt.push({ text: u.text, stimme: u.voice?.voiceURI, tempo: u.rate, lang: u.lang }); ss._u = u; }, cancel: () => { window.__stopp++; }, addEventListener() {} };
   Object.defineProperty(window, 'speechSynthesis', { value: ss, configurable: true });
@@ -297,9 +298,9 @@ test('Vorlesen: Knopf an jeder Vorlage, beste Stimme automatisch, Stimme und Tem
   await p.click('#blatt [data-a="zu"]');
   // Einstellungen: deutsche Stimmen, Premium zuerst, englische fehlen
   await p.click('#f-mehr'); await p.click('#blatt [data-m="einst"]');
-  await p.waitForFunction(() => document.querySelectorAll('#e-stimme option').length === 4);
+  await p.waitForFunction(() => document.querySelectorAll('#e-stimme option').length === 6);
   const opts = await p.$$eval('#e-stimme option', o => o.map(x => x.textContent));
-  assert.deepEqual(opts, ['Automatisch: beste deutsche Stimme', 'Anna (Premium)', 'Anna (Standard)', 'Markus (Standard)']);
+  assert.deepEqual(opts, ['Automatisch: beste deutsche Stimme', 'Anna (Premium)', 'Anna (Standard)', 'Helena (Standard) 1', 'Helena (Standard) 2', 'Markus (Standard)'], 'Premium nur an der Kennung erkannt, gleiche Namen nummeriert');
   await p.click('#e-probe');
   assert.match((await p.evaluate(() => window.__gesagt.at(-1))).text, /^Guten Morgen/);
   await p.selectOption('#e-stimme', 'markus');

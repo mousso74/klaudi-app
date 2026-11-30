@@ -137,10 +137,21 @@ export function spracheStarten({ beiText, beiEnde, beiFehler }) {
 // Vorlesen (Sprachausgabe des Geräts, deutsch). Gibt false zurück, wenn nicht verfügbar.
 let sprecher = null;
 // Deutsche Stimmen des Geräts, beste zuerst (Premium/Erweitert klingen deutlich natürlicher als die Standardstimme)
-const GUT = /premium|erweitert|enhanced|neural|natural/i, BEKANNT = /anna|helena|petra|markus|yannick|viktor|marlene|katja|conrad|vicki/i;
+const BEKANNT = /anna|helena|petra|markus|yannick|viktor|marlene|katja|conrad|vicki/i;
+// Qualität aus Name UND Kennung: auf dem iPhone heißen alle Varianten nur „Anna“, die Stufe steht in voiceURI
+// (com.apple.voice.premium.de-DE.Anna, ….enhanced…, ….compact…)
+export function stimmQualitaet(v) {
+  const t = `${v?.name || ''} ${v?.voiceURI || ''}`;
+  if (/premium/i.test(t)) return 'Premium';
+  if (/enhanced|erweitert/i.test(t)) return 'Erweitert';
+  if (/neural|natural/i.test(t)) return 'Natürlich';
+  return '';
+}
+export const stimmName = v => /premium|erweitert|enhanced|neural|natural/i.test(v.name) ? v.name : `${v.name} (${stimmQualitaet(v) || 'Standard'})`;
 export function deutscheStimmen() {
   if (!('speechSynthesis' in window)) return [];
-  const rang = v => (GUT.test(v.name) ? 0 : 2) + (BEKANNT.test(v.name) ? 0 : 1) + (v.lang === 'de-DE' ? 0 : 0.5) + (v.localService === false ? 0.2 : 0);
+  const stufe = { Premium: 0, Natürlich: 0.3, Erweitert: 0.5, '': 2 };
+  const rang = v => stufe[stimmQualitaet(v)] + (BEKANNT.test(v.name) ? 0 : 1) + (v.lang === 'de-DE' ? 0 : 0.5) + (v.localService === false ? 0.2 : 0);
   return speechSynthesis.getVoices().filter(v => /^de(-|_|$)/i.test(v.lang || '')).sort((a, b) => rang(a) - rang(b) || a.name.localeCompare(b.name));
 }
 // iOS lädt die Stimmenliste verzögert: einmal anstoßen, dann ist sie beim nächsten Aufruf da
