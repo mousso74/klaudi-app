@@ -20,8 +20,9 @@ export const MODELLE = [
   { id: 'gpt-6.2-astra', anbieter: 'openai', name: 'GPT-6.2 Astra', stufe: 'stark' },
   { id: 'gpt-6.2-sol', anbieter: 'openai', name: 'GPT-6.2 Sol', stufe: 'mittel' },
   { id: 'gpt-6-luna', anbieter: 'openai', name: 'GPT-6 Luna', stufe: 'guenstig' },
+  { id: 'gpt-4o-mini', anbieter: 'openai', name: 'GPT-4o mini', stufe: 'guenstig' },
   { id: 'kimi-k3', anbieter: 'kimi', name: 'Kimi K3', stufe: 'stark' },
-  { id: 'kimi-k2.6', anbieter: 'kimi', name: 'Kimi K2.6', stufe: 'guenstig' },
+  { id: 'kimi-k3.1-pro', anbieter: 'kimi', name: 'Kimi K3.1 Pro', stufe: 'mittel' },
 ];
 
 // Aufgaben, für die man ein eigenes Modell wählen kann

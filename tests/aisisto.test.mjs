@@ -335,7 +335,9 @@ test('Projektseite: Definition, Stand mit Quelle und eigener Aussage, kompakte Z
   const h = await inhalt(p);
   const pos = x => h.toLowerCase().indexOf(x.toLowerCase());
   assert.ok(pos('Kurznamen') >= 0 && pos('Kurznamen') < pos('Aktueller Stand') && pos('Aktueller Stand') < pos('offenen Aufgaben') && pos('offenen Aufgaben') < pos('Verlauf ('), h);
-  assert.match(h, /Keine offenen Aufgaben · nächster Termin Do 03\.12\. 10:00/);
+  // Der Termin im Startpaket liegt drei Tage nach heute
+  const tt = new Date(Date.now() + 3 * 864e5), tag = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'][tt.getDay()];
+  assert.ok(h.includes(`Keine offenen Aufgaben · nächster Termin ${tag} ${String(tt.getDate()).padStart(2, '0')}.${String(tt.getMonth() + 1).padStart(2, '0')}. 10:00`), h);
   assert.equal(await p.locator('details.klapp[data-klapp="beteiligte"]').getAttribute('open'), null);
   assert.equal(await p.locator('.beteiligt:has-text("Erika Elektro")').isVisible(), false, 'Beteiligte eingeklappt');
   assert.match(h, /Verlauf \(1\)/); assert.match(h, /Beteiligte \(1\)/);

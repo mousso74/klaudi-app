@@ -40,9 +40,11 @@ export const KI_PREISE = {
     'gpt-5.4': { ein: 2.50, aus: 15, cl: 0.25 },
     'gpt-5.4-mini': { ein: 0.75, aus: 4.50, cl: 0.075 },
     'gpt-5.4-nano': { ein: 0.20, aus: 1.25, cl: 0.02 },
+    'gpt-4o-mini': { ein: 0.15, aus: 0.60, cl: 0.075 },
   },
   kimi: {
     'kimi-k3': { ein: 3, aus: 15, cl: 0.30 },
+    'kimi-k3.1-pro': { ein: 2, aus: 10 },
     'kimi-k2.6': { ein: 0.95, aus: 4, cl: 0.16 },
     'kimi-k2.7-code': { ein: 0.95, aus: 4, cl: 0.19 },
   },
