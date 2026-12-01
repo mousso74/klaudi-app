@@ -14,6 +14,7 @@ Läuft als Web-App (PWA) über GitHub Pages: in Safari öffnen → Teilen → �
 - **Kontakte** mit allen Projekten und dem letzten Austausch.
 - **Kalender** mit Wochenansicht und Export in den iPhone-Kalender (.ics).
 - **Sprachnotiz** über das Mikrofon unten, **Fotos** über die Kamera.
+- **Vorlesen von überall:** Sprich „Lies mir den Bautenstand M93 vor“ oder „Lies die letzte Nachricht von Kian vor“ ins Mikrofon unten. Oder halte eine Nachricht, eine Aufgabe, einen Termin, den Stand, ein Projekt oder einen Kontakt gedrückt und lass los. Der Balken unten zeigt, was gelesen wird, mit Pause und Stopp.
 - Backup als Datei, Startpaket zum Einfügen.
 - **Kosten** unter Einstellungen: was Claude, KugelAudio, Twilio, Unipile und das Abschreiben im Monat kosten, mit Fixkosten und als Datei (CSV).
 

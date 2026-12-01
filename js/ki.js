@@ -214,14 +214,18 @@ ${eingang.text || '(kein Text)'}
 // ---------- Abrufen per Sprache (aisisto: Fragen mit Quelle, Vorlesen) ----------
 const SPRECH_SCHEMA = {
   type: 'object', additionalProperties: false,
-  required: ['art', 'antwort', 'quellen', 'projekt_id', 'kontakt_id', 'nachricht', 'termin'],
+  required: ['art', 'antwort', 'quellen', 'projekt_id', 'kontakt_id', 'nachricht', 'termin', 'vorlesen'],
   properties: {
-    art: { type: 'string', enum: ['frage', 'ablage', 'nachricht', 'termin'], description: 'frage = er will etwas wissen; ablage = Diktat/Notiz zum Festhalten; nachricht = er verlangt ausdrücklich, dass jemandem geschrieben wird; termin = er verlangt ausdrücklich einen Termin oder eine Erinnerung' },
+    art: { type: 'string', enum: ['frage', 'ablage', 'nachricht', 'termin', 'vorlesen'], description: 'frage = er will etwas wissen; ablage = Diktat/Notiz zum Festhalten; nachricht = er verlangt ausdrücklich, dass jemandem geschrieben wird; termin = er verlangt ausdrücklich einen Termin oder eine Erinnerung; vorlesen = er will sich eine Nachricht, den Stand, Aufgaben, Termine oder Vermerke vorlesen lassen' },
     antwort: { type: 'string', description: 'Kurz und zum Vorlesen geeignet, ganze Sätze, ohne Listen. Bei frage: die Antwort. Weißt du es nicht aus den Daten: das ehrlich sagen. Bei nachricht/termin: ein Satz, was du vorbereitet hast.' },
     quellen: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['eingang_id', 'beschreibung'], properties: { eingang_id: { type: 'string' }, beschreibung: { type: 'string', description: 'z.B. „WhatsApp von Berger, 12.11.“' } } } },
     projekt_id: { type: 'string' }, kontakt_id: { type: 'string' },
     nachricht: { type: 'object', additionalProperties: false, required: ['kontakt_id', 'empfaenger', 'kanal', 'betreff', 'text'], properties: { kontakt_id: { type: 'string' }, empfaenger: { type: 'string' }, kanal: { type: 'string', enum: ['wa', 'mail', ''] }, betreff: { type: 'string' }, text: { type: 'string' } } },
-    termin: { type: 'object', additionalProperties: false, required: ['titel', 'datum', 'uhrzeit', 'dauer_min', 'notiz', 'kontakt_id', 'erinnerung_min'], properties: { titel: { type: 'string' }, datum: { type: 'string' }, uhrzeit: { type: 'string' }, dauer_min: { type: 'integer' }, notiz: { type: 'string' }, kontakt_id: { type: 'string' }, erinnerung_min: { type: 'integer', description: 'Minuten vorher erinnern, 0 = keine' } } }
+    termin: { type: 'object', additionalProperties: false, required: ['titel', 'datum', 'uhrzeit', 'dauer_min', 'notiz', 'kontakt_id', 'erinnerung_min'], properties: { titel: { type: 'string' }, datum: { type: 'string' }, uhrzeit: { type: 'string' }, dauer_min: { type: 'integer' }, notiz: { type: 'string' }, kontakt_id: { type: 'string' }, erinnerung_min: { type: 'integer', description: 'Minuten vorher erinnern, 0 = keine' } } },
+    vorlesen: { type: 'object', additionalProperties: false, required: ['was', 'eingang_ids', 'projekt_id'], properties: {
+      was: { type: 'string', enum: ['nachrichten', 'stand', 'aufgaben', 'termine', 'vermerke', ''] },
+      eingang_ids: { type: 'array', items: { type: 'string' }, description: 'Bei nachrichten: IDs der vorzulesenden Nachrichten, neueste zuerst, höchstens 5' },
+      projekt_id: { type: 'string' } } }
   }
 };
 
@@ -249,7 +253,8 @@ Aufgabe jetzt: Der Chef hat per Sprache etwas zu dir gesagt. Entscheide, was er 
 - ablage: Er diktiert etwas zum Festhalten (Gesprächsnotiz, Zettel, Entscheidung). antwort: ein Satz, was du festhältst.
 - nachricht: Nur wenn er ausdrücklich verlangt, jemandem zu schreiben. Formuliere die Nachricht in seinem Stil. Kanal WhatsApp, wenn eine Nummer bekannt ist, sonst E-Mail.
 - termin: Nur wenn er ausdrücklich einen Termin oder eine Erinnerung verlangt. Datum aus der KALENDERHILFE. Ohne Dauer 60 Minuten.
-Nicht benötigte Felder leer lassen (leere Strings, 0).${gesetzt ? `
+- vorlesen: Er will sich etwas vorlesen lassen („Lies mir … vor“). Setze vorlesen.was (nachrichten, stand, aufgaben, termine, vermerke) und vorlesen.projekt_id; bei nachrichten die passenden eingang_ids (z.B. „die letzte Nachricht vom Elektriker“ → die neueste Nachricht dieses Kontakts). Die App liest den Originaltext vor; antwort: ein Satz für den Fall, dass nichts passt.
+Nicht benötigte Felder leer lassen (leere Strings, 0, leere Listen).${gesetzt ? `
 Der Chef spricht gerade auf der Seite des Projekts „${gesetzt.name}“ (projekt_id ${gesetzt.id}). Es gilt als gesetzt: projekt_id = ${gesetzt.id}, außer er nennt ausdrücklich ein anderes Projekt.` : ''}`;
   const text = await anfrage(einst, {
     system: sys,

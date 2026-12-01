@@ -382,7 +382,7 @@ test('Vorlesen: Knopf an jeder Vorlage, beste Stimme automatisch, Stimme und Tem
   await sichtbar(p, '.karte .laut');
   await p.click('.karte .laut');
   let g = await p.evaluate(() => window.__gesagt.at(-1));
-  assert.equal(g.text, 'WhatsApp von Erika Elektro. Passt Freitag für die Abnahme? Vorschlag für die Antwort an Erika Elektro: Freitag passt.');
+  assert.match(g.text, /^WhatsApp von Erika Elektro, heute, \d+:\d\d Uhr\. Passt Freitag für die Abnahme\? Vorschlag für die Antwort an Erika Elektro: Freitag passt\.$/, 'mit Zeitpunkt');
   assert.equal(g.stimme, 'com.apple.voice.premium.de-DE.Anna', 'Premium-Stimme zuerst');
   assert.equal(await p.locator('.karte .laut.an').count(), 1);
   // zweites Tippen stoppt
