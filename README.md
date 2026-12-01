@@ -13,6 +13,7 @@ Läuft als Web-App (PWA) über GitHub Pages: in Safari öffnen → Teilen → �
 - **Projekte** mit Verlauf, Beteiligten, Terminen, Aufgaben, Vermerken, Fotos und eigenen Regeln für die Entwürfe.
 - **Kontakte** mit allen Projekten und dem letzten Austausch.
 - **Kalender** mit Wochenansicht und Export in den iPhone-Kalender (.ics).
+- **Gleiche Ordnung auf allen drei Reitern:** oben, was heute los ist, darunter die ganze Liste eingeklappt mit Suche. Projekte: das Projekt mit den meisten Nachrichten und Terminen heute zuerst. Kontakte: mit wem du heute geschrieben hast, auch deine gesendeten WhatsApps und Mails, Gestern und die Tage davor zum Aufklappen; Gesendetes an unbekannte Nummern lässt sich dort zuordnen. Kalender: heute fällige Aufgaben, Überfälliges rot.
 - **Sprachnotiz** über das Mikrofon unten, **Fotos** über die Kamera.
 - **Vorlesen von überall:** Sprich „Lies mir den Bautenstand M93 vor“ oder „Lies die letzte Nachricht von Kian vor“ ins Mikrofon unten. Oder halte eine Nachricht, eine Aufgabe, einen Termin, den Stand, ein Projekt oder einen Kontakt gedrückt und lass los. Der Balken unten zeigt, was gelesen wird, mit Pause und Stopp.
 - Backup als Datei, Startpaket zum Einfügen.

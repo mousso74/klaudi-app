@@ -317,3 +317,13 @@ body.liest .toast{bottom:calc(184px + var(--unten))}
 /* Gedrückt halten: kein Textmarkieren und kein iOS-Menü auf Zeilen und Karten; sichtbar „scharf“ */
 #inhalt button,#blatt button,.karte,.entwurf,.antwort,.v,.kz,.projektkopf,.gesagt{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
 .lang-an{outline:3px solid var(--o);outline-offset:2px;border-radius:14px;background-color:var(--pf)!important}
+/* 1.14: Einheitliche Übersicht – oben Heute, darunter die eingeklappte Liste */
+:root{--rot:#c62828}
+.leer.klein{padding:12px 14px;font-size:.9em}
+.anz.laut{background:var(--asphalt);color:#fff}
+.klappzeile .ordner{background:var(--fl);color:var(--l)}
+.zeile.komm .zaehler{color:var(--t);font-weight:600}
+.label .rot,.rot{color:var(--rot);font-weight:700}
+.aufgabe.ueber small{color:var(--rot);font-weight:600}
+.aufgabe.ueber .punkt.an{background:var(--rot)}
+details.klapp .zeile{margin:0}

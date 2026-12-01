@@ -42,6 +42,13 @@ async function geraet(url) {
 const sichtbar = (p, sel, timeout = 8000) => p.locator(sel).first().waitFor({ state: 'visible', timeout });
 const text = (p, t, timeout = 8000) => p.getByText(t, { exact: false }).first().waitFor({ state: 'visible', timeout });
 const weg = (p, t, timeout = 8000) => p.waitForFunction(x => !document.querySelector('#inhalt').innerText.includes(x), t, { timeout });
+// Ab 1.14 steht die ganze Projektliste eingeklappt unter „Heute“: ob ein Projekt angekommen ist, über die Suche prüfen
+async function projektDa(p, name, timeout = 8000) {
+  await sichtbar(p, '#suche', timeout);
+  await p.fill('#suche', name);
+  await p.locator('#inhalt .plist[data-a="projekt"]', { hasText: name }).first().waitFor({ state: 'visible', timeout });
+  await p.fill('#suche', '');
+}
 async function abgleichen(p) {
   // Die Meldung kann sofort von der nächsten überschrieben werden („1 neue Nachricht.“), daher jede Änderung mitschreiben
   await p.evaluate(() => { window.__sync = false; const t = document.querySelector('#toast'); window.__syncBeob?.disconnect();
@@ -68,14 +75,14 @@ test('Zwei iPhones: Anmeldung, Startpaket, Sync, Löschen, WhatsApp, Claude übe
   await sichtbar(a.p, '#sp-code');
   await a.p.fill('#sp-code', startpaket());
   await a.p.click('#sp-ok');
-  await text(a.p, 'Testhaus Alpha');
+  await projektDa(a.p, 'Testhaus Alpha');
   await a.p.waitForTimeout(2500); // Hintergrund-Abgleich nach Änderung (1,5 s)
 
   // Gerät B meldet sich an und hat sofort alles
   const b = await geraet(APP.url);
   await anmelden(b.p);
-  await text(b.p, 'Testhaus Alpha');
-  await text(b.p, 'Testhaus Beta');
+  await projektDa(b.p, 'Testhaus Alpha');
+  await projektDa(b.p, 'Testhaus Beta');
   assert.equal(await b.p.locator('#sp-code').isVisible().catch(() => false), false, 'B soll kein Startpaket verlangen');
   // Einstellungen (Name, Signatur) kamen mit, Gerätedaten nicht
   await b.p.click('#f-mehr'); await b.p.click('#blatt [data-m="einst"]');
@@ -90,7 +97,7 @@ test('Zwei iPhones: Anmeldung, Startpaket, Sync, Löschen, WhatsApp, Claude übe
   await a.p.waitForTimeout(2500);
   await abgleichen(b.p);
   await b.p.click('[data-a="zurueck"]').catch(() => {});
-  await text(b.p, 'Testhaus Gamma');
+  await projektDa(b.p, 'Testhaus Gamma');
 
   // B ändert, A ändert danach dasselbe Projekt: spätere Änderung gewinnt überall
   await b.p.click('#k-home');
@@ -291,7 +298,7 @@ test('Alle Ansichten rendern ohne Fehler (Projekte, Projekt, Kontakte, Kalender,
 test('Offline: Änderung ohne Netz wird nachgereicht, Anmeldung bleibt nach Neustart', async () => {
   const a = await geraet(APP.url);
   await anmelden(a.p);
-  await text(a.p, 'Testhaus Alpha');
+  await projektDa(a.p, 'Testhaus Alpha');
   await a.p.waitForTimeout(1000);
   await a.ctx.setOffline(true);
   await a.p.click('#k-home');
@@ -300,12 +307,12 @@ test('Offline: Änderung ohne Netz wird nachgereicht, Anmeldung bleibt nach Neus
   await a.p.waitForTimeout(2500); // Abgleich scheitert still
   await a.ctx.setOffline(false);
   await a.p.reload(); // App neu geöffnet: bleibt angemeldet, Warteschlange wird abgearbeitet
-  await text(a.p, 'Offline Delta');
+  await projektDa(a.p, 'Offline Delta');
   assert.equal(await a.p.locator('#a-pw').isVisible().catch(() => false), false, 'nach Neustart weiter angemeldet');
   await a.p.waitForTimeout(1500);
   const b = await geraet(APP.url);
   await anmelden(b.p);
-  await text(b.p, 'Offline Delta');
+  await projektDa(b.p, 'Offline Delta');
   assert.deepEqual(a.p.fehler.filter(f => !/fetch|Failed/.test(f)), []);
   assert.deepEqual(b.p.fehler, []);
   await a.ctx.close(); await b.ctx.close();
@@ -322,12 +329,12 @@ test('Bestehende Installation mit eigenem Schlüssel wird nach dem Update zur An
   });
   await p.reload();
   await anmelden(p);
-  await text(p, 'Lokales Altprojekt');
-  await text(p, 'Testhaus Alpha'); // Serverdaten kommen dazu
+  await projektDa(p, 'Lokales Altprojekt');
+  await projektDa(p, 'Testhaus Alpha'); // Serverdaten kommen dazu
   await p.waitForTimeout(500);
   const b = await geraet(APP.url);
   await anmelden(b.p);
-  await text(b.p, 'Lokales Altprojekt'); // lokales Projekt ist jetzt auch auf dem Server
+  await projektDa(b.p, 'Lokales Altprojekt'); // lokales Projekt ist jetzt auch auf dem Server
   // der Name vom Server („Test Nutzer“) wird nicht vom alten Gerät überschrieben
   await b.p.click('#f-mehr'); await b.p.click('#blatt [data-m="einst"]');
   assert.equal(await b.p.inputValue('#e-name'), 'Test Nutzer');
@@ -343,7 +350,7 @@ test('WhatsApp von unbekannter Nummer: Name sichtbar, Vorschlag aus Mail-Kontakt
     { s: 'projekte', id: 'p_b', t: Date.now(), obj: { id: 'p_b', name: 'Testhaus Beta', adresse: 'Musterweg 2', status: 'Planung', beteiligte: [] } }] }) });
   const a = await geraet(APP.url);
   await anmelden(a.p);
-  await text(a.p, 'Testhaus Beta');
+  await projektDa(a.p, 'Testhaus Beta');
   A.claudeAntwort = () => ({ ...VORLAGE, projekt_id: '', kontakt_id: '', neuer_kontakt: { name: '', firma: '', rolle: '', tel: '', email: '' }, entwuerfe: [], antwort_noetig: false, sicherheit: 0.3, titel: 'Statik Frage', zusammenfassung: 'Frage zur Statik.' });
   const wa = async (id, von, name, txt) => { const body = waNachricht({ id, von, name, text: txt }); assert.equal((await fetch(W.url + '/webhook', { method: 'POST', body, headers: { 'x-hub-signature-256': signatur(body) } })).status, 200); };
   const liste = () => a.p.evaluate(async () => (await import('/js/db.js')).db.alle('eingang'));

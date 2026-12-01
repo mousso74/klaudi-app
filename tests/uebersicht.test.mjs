@@ -1,0 +1,78 @@
+// Einheitliche Übersicht (1.14): Kontakte „Heute“, Projekte nach Lautstärke, Aufgaben heute fällig
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { kommunikation, projekteHeute, aufgabenHeute, ueberfaellig, partnerSchluessel } from '../js/uebersicht.js';
+
+const HEUTE = '2026-12-01';
+const z = (tag, uhr) => new Date(`${tag}T${uhr}:00`).toISOString();
+
+test('Kontakte heute: je Person eine Zeile, ein- und ausgehend zusammen, neueste zuerst', () => {
+  const eingang = [
+    { id: 'e1', kanal: 'wa', richtung: 'ein', kontaktId: 'k1', zeit: z(HEUTE, '08:00'), projektId: 'p1' },
+    { id: 'e2', kanal: 'wa', richtung: 'aus', kontaktId: 'k1', zeit: z(HEUTE, '08:10'), projektId: 'p1' },
+    { id: 'e3', kanal: 'mail', richtung: 'aus', kontaktId: 'k1', zeit: z(HEUTE, '07:00'), projektId: 'p2' },
+    { id: 'e4', kanal: 'mail', richtung: 'ein', kontaktId: 'k2', zeit: z(HEUTE, '09:30') },
+    { id: 'e5', kanal: 'memo', richtung: 'ein', kontaktId: '', zeit: z(HEUTE, '10:00') }, // eigene Sprachnotiz zählt nicht
+    { id: 'e6', kanal: 'wa', richtung: 'aus', kontaktId: 'k3', zeit: z('2026-11-30', '17:00') },
+    { id: 'e7', kanal: 'wa', richtung: 'ein', kontaktId: 'k4', zeit: z('2026-11-26', '12:00') },
+    { id: 'e8', kanal: 'wa', richtung: 'ein', kontaktId: 'k5', zeit: z('2026-11-20', '12:00') } // älter als 7 Tage
+  ];
+  const r = kommunikation(eingang, { heute: HEUTE });
+  assert.deepEqual(r.heute.map(g => g.kontaktId), ['k2', 'k1']);
+  const k1 = r.heute[1];
+  assert.equal(k1.anzahl, 3); assert.equal(k1.aus, 2); assert.equal(k1.ein, 1);
+  assert.equal(k1.letzte.id, 'e2');
+  assert.deepEqual(k1.kanaele.sort(), ['mail', 'wa']);
+  assert.deepEqual(k1.projektIds.sort(), ['p1', 'p2']);
+  assert.deepEqual(r.gestern.map(g => g.kontaktId), ['k3']);
+  assert.deepEqual(r.woche.map(g => g.kontaktId), ['k4']);
+});
+
+test('Kontakte heute: Gesendetes ohne Kontakt erscheint, nach Nummer zusammengefasst', () => {
+  const eingang = [
+    { id: 'a', kanal: 'wa', richtung: 'aus', kontaktId: '', tel: '0170 1234567', von: '+49 170 1234567', zeit: z(HEUTE, '11:00') },
+    { id: 'b', kanal: 'wa', richtung: 'aus', kontaktId: '', tel: '+491701234567', zeit: z(HEUTE, '11:05') },
+    { id: 'c', kanal: 'wa', richtung: 'aus', kontaktId: 'geloescht', tel: '+491701234567', zeit: z(HEUTE, '11:06') }
+  ];
+  const r = kommunikation(eingang, { heute: HEUTE, istKontakt: id => id !== 'geloescht' });
+  assert.equal(r.heute.length, 1);
+  assert.equal(r.heute[0].kontaktId, '');
+  assert.equal(r.heute[0].anzahl, 3);
+  assert.equal(r.heute[0].letzte.id, 'c');
+  assert.equal(partnerSchluessel({ email: 'A@B.de' }), 'm:a@b.de');
+});
+
+test('Projekte heute: das lauteste zuerst, nicht das zuletzt aktive', () => {
+  const projekte = [{ id: 'leise' }, { id: 'laut' }, { id: 'still', erstellt: '2026-11-02T08:00:00Z' }, { id: 'ungelesen' }, { id: 'frisch', erstellt: z(HEUTE, '09:00') }, { id: 'archiv', status: 'abgeschlossen' }];
+  const eingang = [
+    ...Array.from({ length: 5 }, (_, i) => ({ id: 'l' + i, projektId: 'laut', kanal: 'wa', zeit: z(HEUTE, '08:0' + i) })),
+    { id: 's1', projektId: 'leise', kanal: 'wa', zeit: z(HEUTE, '12:00') }, // jüngste Nachricht, aber nur eine
+    { id: 'ar', projektId: 'archiv', kanal: 'wa', zeit: z(HEUTE, '12:30') }, // abgeschlossen: bleibt im Archiv
+    { id: 'alt', projektId: 'still', kanal: 'wa', zeit: z('2026-11-28', '12:00') },
+    { id: 'u1', projektId: 'ungelesen', kanal: 'mail', zeit: z('2026-11-29', '12:00'), neu: true }
+  ];
+  const termine = [{ id: 't1', projektId: 'leise', datum: HEUTE }];
+  const r = projekteHeute(projekte, { eingang, termine }, { heute: HEUTE, istNeu: e => !!e.neu });
+  assert.deepEqual(r.map(x => x.p.id), ['laut', 'leise', 'frisch', 'ungelesen']);
+  assert.equal(r[0].anzahl, 5);
+  assert.equal(r[1].anzahl, 2); assert.equal(r[1].termine, 1);
+  assert.equal(r[2].anzahl, 1, 'heute angelegt');
+  assert.equal(r[3].anzahl, 0); assert.equal(r[3].neu, 1);
+});
+
+test('Aufgaben: heute fällig mit Überfälligem zuerst, Rest nach Datum, ohne Datum am Ende', () => {
+  const aufgaben = [
+    { id: 'a', text: 'Ohne Datum' },
+    { id: 'b', text: 'Morgen', faellig: '2026-12-02' },
+    { id: 'c', text: 'Heute', faellig: HEUTE },
+    { id: 'd', text: 'Überfällig', faellig: '2026-11-27' },
+    { id: 'e', text: 'Erledigt', faellig: '2026-11-20', erledigt: true }
+  ];
+  const r = aufgabenHeute(aufgaben, { heute: HEUTE });
+  assert.deepEqual(r.faellig.map(a => a.id), ['d', 'c']);
+  assert.equal(r.ueberfaellig, 1);
+  assert.deepEqual(r.rest.map(a => a.id), ['b', 'a']);
+  assert.equal(ueberfaellig(aufgaben[3], HEUTE), true);
+  assert.equal(ueberfaellig(aufgaben[2], HEUTE), false);
+  assert.equal(ueberfaellig(aufgaben[4], HEUTE), false);
+});
