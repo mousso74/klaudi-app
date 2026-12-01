@@ -31,6 +31,8 @@ svg{display:block}
 .tab.an{background:var(--asphalt);color:#fff}
 
 .inhalt{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:2px 16px 20px;display:flex;flex-direction:column;gap:10px}
+/* Zeilen im Inhalt nie zusammenstauchen: sonst überlappen mehrzeilige Einträge (min-height + flex-shrink) */
+.inhalt>*{flex-shrink:0}
 
 .label{font-weight:700;color:var(--l);font-size:.92em;margin:10px 2px 0;display:flex;align-items:center;justify-content:space-between}
 .label button{color:var(--o-tief);font-weight:700;font-size:1em;min-height:44px;padding:0 4px}
@@ -85,12 +87,13 @@ textarea.entwurf{width:100%;border:1.5px solid var(--o);outline:0;resize:vertica
 .aktionen svg{width:22px;height:22px;color:var(--o-tief)}
 .aktionen .aus{opacity:.4;pointer-events:none}
 .beteiligt{display:flex;align-items:center;gap:10px;padding:6px 0;min-height:52px;width:100%;text-align:left}
-.beteiligt b{display:block;font-size:1em}
+.beteiligt b{display:block;font-size:1em;overflow-wrap:anywhere}
 .beteiligt small{color:var(--l);font-size:.88em}
 .punkt{width:10px;height:10px;border-radius:50%;background:#d6d4ce;margin-top:6px;flex:0 0 10px}
 .punkt.an{background:var(--o)}
 .projekt{display:flex;gap:10px;align-items:flex-start;padding:8px 2px;min-height:48px;width:100%;text-align:left}
-.projekt b{display:block;font-size:1em}
+.projekt b{display:block;font-size:1em;overflow-wrap:anywhere}
+.projekt>span:last-child{min-width:0;flex:1}
 .projekt small{color:var(--l);font-size:.88em}
 
 .tag{font-weight:750;font-size:1.05em;margin:6px 2px 0;display:flex;justify-content:space-between;align-items:center}
@@ -107,7 +110,7 @@ textarea.entwurf{width:100%;border:1.5px solid var(--o);outline:0;resize:vertica
 .termin{display:flex;gap:10px;align-items:stretch;width:100%;text-align:left}
 .termin time{width:50px;flex:0 0 50px;font-weight:700;font-size:.9em;padding-top:10px;color:var(--l)}
 .termin>span{flex:1;background:var(--fl);border-left:4px solid var(--asphalt);border-radius:10px;padding:9px 12px;min-height:52px}
-.termin b{display:block;font-size:1em}
+.termin b{display:block;font-size:1em;overflow-wrap:anywhere}
 .termin small{color:var(--l);font-size:.88em}
 
 .fotos{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
@@ -241,7 +244,7 @@ textarea.entwurf{width:100%;border:1.5px solid var(--o);outline:0;resize:vertica
 .definition .kz:first-child{border-top:0;margin-top:0;padding-top:0}
 .stand{padding:6px 14px 10px}
 .stand-thema{font-size:.82em;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--l);margin:10px 0 2px}
-.stand-punkt{display:block;width:100%;text-align:left;padding:9px 0;min-height:44px;border-bottom:1px solid #eeece6;font-size:1em;line-height:1.35}
+.stand-punkt{display:block;overflow-wrap:anywhere;width:100%;text-align:left;padding:9px 0;min-height:44px;border-bottom:1px solid #eeece6;font-size:1em;line-height:1.35}
 .stand-punkt:last-child{border-bottom:0}
 .stand-punkt small{color:var(--l);font-size:.84em;white-space:nowrap}
 .stand-punkt small.hand{color:var(--o-tief)}
