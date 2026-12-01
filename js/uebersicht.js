@@ -62,7 +62,7 @@ export function aufgabenHeute(aufgaben, { heute = iso(new Date()) } = {}) {
   return { faellig, ueberfaellig: faellig.filter(a => a.faellig < heute).length, rest: offen.filter(a => !faellig.includes(a)) };
 }
 
-// „Heute“ kurz halten: höchstens so viele Einträge, der Rest steht hinter „+N weitere“
+// „Heute“ kurz halten: höchstens so viele Einträge, der Rest steht hinter „N weitere“
 export const HEUTE_MAX = 4;
 export const kuerzen = (liste, alle = false, max = HEUTE_MAX) => alle || liste.length <= max ? { zeigen: liste, weitere: 0 } : { zeigen: liste.slice(0, max), weitere: liste.length - max };
 
@@ -75,4 +75,12 @@ export function kommKurz(g) {
 export function projektKurz({ anzahl, nachrichten = 0, termine = 0, neu = 0 }, offeneAufgaben = 0) {
   return [nachrichten ? nachrichten + (nachrichten === 1 ? ' Nachricht' : ' Nachrichten') : '', termine ? termine + (termine === 1 ? ' Termin' : ' Termine') : '',
     neu ? neu + ' neu' : '', offeneAufgaben ? offeneAufgaben + (offeneAufgaben === 1 ? ' Aufgabe' : ' Aufgaben') : ''].filter(Boolean).join(' · ') || (anzahl ? 'heute angelegt' : '');
+}
+
+// Termin vorbei: mit Uhrzeit nach dem Ende (Beginn + Dauer, sonst 60 Min.), ganztägig ab 18 Uhr des Tages
+export const GANZTAG_ENDE = '18:00';
+export function terminVorbei(t, jetzt = new Date()) {
+  if (!t?.datum) return false;
+  const ende = t.uhrzeit ? new Date(new Date(`${t.datum}T${t.uhrzeit}:00`).getTime() + (Number(t.dauerMin) || 60) * 60e3) : new Date(`${t.datum}T${GANZTAG_ENDE}:00`);
+  return !isNaN(ende) && jetzt >= ende;
 }

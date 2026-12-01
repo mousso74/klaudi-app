@@ -48,13 +48,14 @@ function testdaten() {
   return { projekte, kontakte, eingang, aufgaben };
 }
 
-async function geraet(mehr = null) {
+async function geraet(mehr = null, uhr = '') {
   const ctx = await browser.newContext({ ...devices['iPhone 14'], deviceScaleFactor: 1 });
   const p = await ctx.newPage();
   p.fehler = [];
   p.on('pageerror', e => p.fehler.push(e.message));
   p.on('console', m => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) p.fehler.push(m.text()); });
   p.on('dialog', d => d.accept());
+  if (uhr) await p.clock.setFixedTime(new Date(`${tagIso(0)}T${uhr}:00`));
   await p.goto(APP.url);
   await p.click('#a-lokal');
   await p.fill('#e-name', 'Test'); await p.fill('#e-key', 'sk-ant-test');
@@ -151,13 +152,43 @@ test('Heute zeigt höchstens 4 Einträge, der Rest steht hinter „+N weitere“
   await p.click('.tab[data-tab="kontakte"]');
   await p.locator('.zeile.komm').first().waitFor();
   assert.equal(await p.locator('#inhalt > .zeile.komm').count(), 4);
-  assert.equal((await p.textContent('[data-a="heute-alle"]')).trim(), '+ 3 weitere');
+  assert.equal((await p.textContent('[data-a="heute-alle"]')).trim(), '3 weitere');
   await p.click('[data-a="heute-alle"]');
   assert.equal(await p.locator('#inhalt > .zeile.komm').count(), 7);
   await p.click('[data-a="heute-alle"]');
   assert.equal(await p.locator('#inhalt > .zeile.komm').count(), 4);
   const breit = await p.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   assert.ok(breit <= 0, 'kein horizontales Scrollen: ' + breit);
+  assert.deepEqual(p.fehler, []);
+  await ctx.close();
+});
+
+test('Kalender: vergangene Termine bleiben durchgestrichen sichtbar, ganztägige ab 18 Uhr', async () => {
+  const { ctx, p } = await geraet(d => {
+    d.termine = [
+      { id: 't_frueh', titel: 'Baubesprechung', datum: tagIso(0), uhrzeit: '10:00', dauerMin: 60, projektId: 'p_laut' },
+      { id: 't_spaet', titel: 'Abnahme', datum: tagIso(0), uhrzeit: '15:00', dauerMin: 60, projektId: 'p_leise' },
+      { id: 't_ganz', titel: 'Lieferung', datum: tagIso(0), uhrzeit: '', projektId: 'p_still' }
+    ];
+    return d;
+  }, '14:00');
+  await p.click('.tab[data-tab="kalender"]');
+  await p.locator('.termin[data-id="t_frueh"]').waitFor();
+  const vorbei = () => p.locator('.termin').evaluateAll(l => Object.fromEntries(l.map(x => [x.dataset.id, x.classList.contains('vorbei')])));
+  assert.deepEqual(await vorbei(), { t_ganz: false, t_frueh: true, t_spaet: false });
+  assert.equal(await p.locator('.termin[data-id="t_frueh"] b').evaluate(b => getComputedStyle(b).textDecorationLine), 'line-through');
+  // Projektseite: der nächste Termin ist der noch kommende, nicht der vorbei
+  await p.click('.tab[data-tab="projekte"]');
+  await p.click('[data-a="liste-klapp"][data-tab="projekte"]').catch(() => {});
+  await p.click('#inhalt .plist[data-a="projekt"]:has-text("Laut Straße 1")');
+  assert.match(await p.locator('.kompakt').innerText(), /kein Termin/);
+  await p.click('.tab[data-tab="kalender"]');
+  await p.clock.setFixedTime(new Date(`${tagIso(0)}T17:59:00`));
+  await p.click('.tab[data-tab="kalender"]');
+  assert.deepEqual(await vorbei(), { t_ganz: false, t_frueh: true, t_spaet: true });
+  await p.clock.setFixedTime(new Date(`${tagIso(0)}T18:00:00`));
+  await p.click('.tab[data-tab="kalender"]');
+  assert.deepEqual(await vorbei(), { t_ganz: true, t_frueh: true, t_spaet: true });
   assert.deepEqual(p.fehler, []);
   await ctx.close();
 });
