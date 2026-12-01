@@ -62,7 +62,7 @@ export function aufgabenHeute(aufgaben, { heute = iso(new Date()) } = {}) {
   return { faellig, ueberfaellig: faellig.filter(a => a.faellig < heute).length, rest: offen.filter(a => !faellig.includes(a)) };
 }
 
-// „Heute“ kurz halten: höchstens so viele Einträge, der Rest steht hinter „+N weitere“
+// „Heute“ kurz halten: höchstens so viele Einträge, der Rest steht hinter „N weitere“
 export const HEUTE_MAX = 4;
 export const kuerzen = (liste, alle = false, max = HEUTE_MAX) => alle || liste.length <= max ? { zeigen: liste, weitere: 0 } : { zeigen: liste.slice(0, max), weitere: liste.length - max };
 

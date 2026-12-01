@@ -152,7 +152,7 @@ test('Heute zeigt höchstens 4 Einträge, der Rest steht hinter „+N weitere“
   await p.click('.tab[data-tab="kontakte"]');
   await p.locator('.zeile.komm').first().waitFor();
   assert.equal(await p.locator('#inhalt > .zeile.komm').count(), 4);
-  assert.equal((await p.textContent('[data-a="heute-alle"]')).trim(), '+ 3 weitere');
+  assert.equal((await p.textContent('[data-a="heute-alle"]')).trim(), '3 weitere');
   await p.click('[data-a="heute-alle"]');
   assert.equal(await p.locator('#inhalt > .zeile.komm').count(), 7);
   await p.click('[data-a="heute-alle"]');

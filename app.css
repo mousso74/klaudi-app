@@ -334,7 +334,7 @@ details.klapp .zeile{margin:0}
 .kurz .txt b{flex:0 0 auto;max-width:68%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .kurz .txt small{flex:1 1 0;min-width:0;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;-webkit-line-clamp:unset}
 .zeile.komm.kurz{min-height:52px;padding:4px 0}
-.mehr{display:block;width:100%;min-height:48px;text-align:left;padding:0 2px;color:var(--o-tief);font-weight:700}
+.heute-mehr{display:block;width:100%;min-height:50px;margin:6px 0 2px;padding:0 14px;text-align:left;background:var(--fl);border-radius:10px;color:var(--t);font-weight:700}
 /* 1.14.2: vergangene Termine durchgestrichen, ganztägige ab 18 Uhr */
 .termin.vorbei time,.termin.vorbei b,.termin.vorbei small{text-decoration:line-through;color:var(--l)}
 .termin.vorbei>span{border-left-color:#c9ccd1;opacity:.75}

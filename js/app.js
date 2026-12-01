@@ -384,9 +384,9 @@ function sucheVerbinden(neuZeichnen) {
   const s = $('#suche'); if (!s) return;
   s.oninput = () => { S.suche = s.value; const pos = s.selectionStart; neuZeichnen(); const n = $('#suche'); n.focus(); n.setSelectionRange(pos, pos); };
 }
-// „+N weitere“ unter Heute; einmal angetippt bleibt alles offen, bis du wieder „Weniger“ wählst
-const mehrZeile = (tab, weitere) => weitere ? `<button class="mehr" data-a="heute-alle" data-tab="${tab}">+ ${weitere} weitere</button>`
-  : S.heuteAlle[tab] ? `<button class="mehr" data-a="heute-alle" data-tab="${tab}">Weniger zeigen</button>` : '';
+// „N weitere“ (graues Rechteck) unter Heute; einmal angetippt bleibt alles offen, bis du wieder „Weniger“ wählst
+const mehrZeile = (tab, weitere) => weitere ? `<button class="heute-mehr" data-a="heute-alle" data-tab="${tab}">${weitere} weitere</button>`
+  : S.heuteAlle[tab] ? `<button class="heute-mehr" data-a="heute-alle" data-tab="${tab}">Weniger zeigen</button>` : '';
 const uhrzeit = z => new Date(z).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
 
 function renderStart() {
