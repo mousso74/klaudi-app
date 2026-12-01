@@ -1,5 +1,5 @@
 // Offline-Cache für die App-Hülle. Version hochzählen, wenn sich Dateien ändern.
-const VERSION = 'klaudi-v24';
+const VERSION = 'klaudi-v25';
 const DATEIEN = [
   './', 'index.html', 'app.css', 'manifest.webmanifest',
   'js/app.js', 'js/db.js', 'js/ki.js', 'js/hilfen.js', 'js/demo.js', 'js/sync.js', 'js/config.js', 'js/rechnen.js', 'js/stand.js', 'js/kosten.js', 'js/anbieter.js',

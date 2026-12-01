@@ -184,6 +184,36 @@ test('Nicht speichern: lange Liste als Auswahl mit Suchfeld, alphabetisch, Aufhe
   await ctx.close();
 });
 
+test('Lange Einträge überlappen nicht und ragen nicht seitlich heraus (Aufgaben, Termine, Projekte, Kontakte)', async () => {
+  const { ctx, p } = await geraet();
+  await p.evaluate(async () => { const { db } = await import('/js/db.js');
+    const lang = 'Genehmigtes Regulatory Bundle (BUa2e51414d7594594bdbc24dcf49c8a2ab) der Nummer zuweisen und danach den Webhook im Konto prüfen, dann Bescheid geben';
+    const heute = new Date().toISOString().slice(0, 10);
+    for (let i = 0; i < 8; i++) await db.speichere('aufgaben', { id: 'a_lang' + i, text: (i % 2 ? 'Kurz ' : lang + ' ') + i, faellig: heute, erledigt: false, erstellt: new Date().toISOString() });
+    for (let i = 0; i < 3; i++) await db.speichere('termine', { id: 't_lang' + i, titel: lang, datum: heute, uhrzeit: '0' + (8 + i) + ':00', erstellt: new Date().toISOString() });
+    await db.speichere('kontakte', { id: 'k_lang', name: 'Sehr langer Firmenname Gebäudetechnik und Sanitärinstallationen GmbH & Co. KG', firma: lang, rolle: 'Gewerk', tel: '', email: '' });
+  });
+  await p.reload(); await sichtbar(p, '#f-mehr');
+  for (const t of ['kalender', 'projekte', 'kontakte']) {
+    await p.click(`.tab[data-tab="${t}"]`); await p.waitForTimeout(200);
+    const r = await p.evaluate(() => {
+      const kinder = [...document.querySelector('#inhalt').children].filter(el => el.offsetParent);
+      const ueber = [];
+      for (let i = 1; i < kinder.length; i++) { const a = kinder[i - 1].getBoundingClientRect(), b = kinder[i].getBoundingClientRect(); if (b.top < a.bottom - 0.5) ueber.push(kinder[i - 1].innerText.slice(0, 30)); }
+      // Inhalt eines Eintrags passt in seinen Kasten
+      const gequetscht = kinder.filter(el => el.scrollHeight > el.clientHeight + 1 && getComputedStyle(el).overflowY === 'visible').map(el => el.innerText.slice(0, 30));
+      const breit = [...document.querySelectorAll('#inhalt *')].filter(el => el.offsetParent && el.getBoundingClientRect().right > innerWidth + 0.5).map(el => el.className + ':' + el.innerText.slice(0, 20));
+      return { ueber, gequetscht, breit, n: kinder.length };
+    });
+    assert.ok(r.n > 3, t + ': Liste gefüllt');
+    assert.deepEqual(r.ueber, [], t + ': Zeilen überlappen');
+    assert.deepEqual(r.gequetscht, [], t + ': Zeilen zusammengestaucht');
+    assert.deepEqual(r.breit, [], t + ': Text ragt rechts heraus');
+  }
+  assert.deepEqual(p.fehler, []);
+  await ctx.close();
+});
+
 test('Baustellentauglich: große Schrift und daumengroße Tasten auf allen Seiten', async () => {
   const { ctx, p } = await geraet();
   const groesse = (sel) => p.$eval(sel, el => { const r = el.getBoundingClientRect(); return { h: r.height, w: r.width, f: parseFloat(getComputedStyle(el).fontSize) }; });
