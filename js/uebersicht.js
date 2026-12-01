@@ -1,0 +1,62 @@
+// Einheitliche Übersicht auf allen drei Reitern: oben, was heute los ist, darunter die ganze Liste.
+// Reine Funktionen ohne Browser-Abhängigkeit, damit sie auch in Node getestet werden.
+import { iso, e164 } from './rechnen.js';
+
+const tagVon = z => { const d = new Date(z); return isNaN(d) ? '' : iso(d); };
+const minusTage = (tag, n) => { const d = new Date(tag + 'T12:00:00'); d.setDate(d.getDate() - n); return iso(d); };
+// Nur echte Kommunikation mit anderen: WhatsApp, Mail, Mailbox (eigene Sprachnotizen, Fotos, Notizen nicht)
+export const KOMM_KANAELE = ['wa', 'mail', 'tel'];
+
+// Wer ist der Gesprächspartner: der Kontakt, sonst Nummer, Adresse, WhatsApp-Chat oder Name
+export const partnerSchluessel = e => e.kontaktId ? 'k:' + e.kontaktId : e.tel ? 't:' + e164(e.tel) : e.email ? 'm:' + String(e.email).toLowerCase()
+  : e.unipileChat ? 'c:' + e.unipileChat : e.von ? 'n:' + e.von : '';
+
+// Mit wem heute, gestern und in den Tagen davor (bis 7 Tage) kommuniziert wurde, je Person eine Zeile, neueste zuerst.
+// Ein- und ausgehend zählen gleich: auch was du selbst geschickt hast, steht hier.
+export function kommunikation(eingang, { heute = iso(new Date()), istKontakt = () => true } = {}) {
+  const gestern = minusTage(heute, 1), grenze = minusTage(heute, 7);
+  const toepfe = { heute: new Map(), gestern: new Map(), woche: new Map() };
+  for (const e of eingang) {
+    if (!KOMM_KANAELE.includes(e.kanal)) continue;
+    const tag = tagVon(e.zeit); if (!tag) continue;
+    const topf = tag === heute ? 'heute' : tag === gestern ? 'gestern' : tag >= grenze && tag < gestern ? 'woche' : '';
+    if (!topf) continue;
+    const ohne = !e.kontaktId || !istKontakt(e.kontaktId);
+    const s = ohne ? partnerSchluessel({ ...e, kontaktId: '' }) : 'k:' + e.kontaktId;
+    if (!s) continue;
+    const g = toepfe[topf].get(s) || { schluessel: s, kontaktId: ohne ? '' : e.kontaktId, letzte: null, anzahl: 0, ein: 0, aus: 0, kanaele: [], projektIds: [] };
+    g.anzahl++; g[e.richtung === 'aus' ? 'aus' : 'ein']++;
+    if (!g.kanaele.includes(e.kanal)) g.kanaele.push(e.kanal);
+    if (e.projektId && !g.projektIds.includes(e.projektId)) g.projektIds.push(e.projektId);
+    if (!g.letzte || e.zeit > g.letzte.zeit) g.letzte = e;
+    toepfe[topf].set(s, g);
+  }
+  const sortiert = m => [...m.values()].sort((a, b) => b.letzte.zeit.localeCompare(a.letzte.zeit));
+  return { heute: sortiert(toepfe.heute), gestern: sortiert(toepfe.gestern), woche: sortiert(toepfe.woche) };
+}
+
+// Projekte, in denen heute etwas los ist, das lauteste zuerst: Anzahl der heutigen Nachrichten, Notizen und Termine (heute angelegt zählt mit).
+// Ungelesenes von früher holt ein Projekt ebenfalls nach oben, damit nichts in der eingeklappten Liste verschwindet.
+export function projekteHeute(projekte, { eingang = [], termine = [] }, { heute = iso(new Date()), istNeu = () => false } = {}) {
+  const liste = [];
+  for (const p of projekte) {
+    const eintr = eingang.filter(e => e.projektId === p.id);
+    const heuteE = eintr.filter(e => tagVon(e.zeit) === heute);
+    const heuteT = termine.filter(t => t.projektId === p.id && t.datum === heute);
+    const neu = eintr.filter(istNeu).length;
+    const angelegt = p.erstellt && tagVon(p.erstellt) === heute ? 1 : 0; // heute angelegt zählt als Ereignis
+    if (!heuteE.length && !heuteT.length && !neu && !angelegt) continue;
+    if (p.status === 'abgeschlossen' && !neu) continue; // Archiv bleibt im Archiv, außer es kommt Ungelesenes
+    const letzt = (heuteE.length ? heuteE : eintr).slice().sort((a, b) => b.zeit.localeCompare(a.zeit))[0] || null;
+    liste.push({ p, anzahl: heuteE.length + heuteT.length + angelegt, nachrichten: heuteE.length, termine: heuteT.length, neu, letzt });
+  }
+  return liste.sort((a, b) => b.anzahl - a.anzahl || b.neu - a.neu || (b.letzt?.zeit || '').localeCompare(a.letzt?.zeit || ''));
+}
+
+// Aufgaben: heute fällig (Überfälliges zuerst), der Rest nach Fälligkeit, ohne Datum am Ende
+export const ueberfaellig = (a, heute = iso(new Date())) => !a.erledigt && !!a.faellig && a.faellig < heute;
+export function aufgabenHeute(aufgaben, { heute = iso(new Date()) } = {}) {
+  const offen = aufgaben.filter(a => !a.erledigt).sort((a, b) => (a.faellig || '9').localeCompare(b.faellig || '9') || String(a.text).localeCompare(String(b.text), 'de'));
+  const faellig = offen.filter(a => a.faellig && a.faellig <= heute);
+  return { faellig, ueberfaellig: faellig.filter(a => a.faellig < heute).length, rest: offen.filter(a => !faellig.includes(a)) };
+}

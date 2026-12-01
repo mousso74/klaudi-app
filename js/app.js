@@ -5,12 +5,13 @@ import { regelZuordnung, ausgehendZuordnung, zone, treffer, e164, kollisionen, k
 import { standVeraltet, zaehltFuerStand, STAND_THEMEN } from './stand.js';
 import { esc, KANAELE, ROLLEN, kuerzel, zeitKurz, isoTag, langDatum, wt, terminStart, sendeLink, bildVerkleinern, ics, dateiTeilenOderLaden, spracheStarten, vorlesen as vorlesenRoh, vorlesenServer, vorlesenStopp, vorlesenPause, vorlesenWeiter, vorleseZustand, audioEntsperren, liestVor, vorleseStatus, deutscheStimmen, stimmenLaden, stimmQualitaet, stimmName } from './hilfen.js';
 import { demoDaten } from './demo.js';
+import { kommunikation, projekteHeute, aufgabenHeute, ueberfaellig } from './uebersicht.js';
 import { nachrichtText, standText, aufgabeText, aufgabenText, terminText, termineText, lesenBefehl, lesenAusAuswahl } from './vorlesen.js';
 import { vormerken, allesVormerken, anmelden, abgleichen, nehmen, lokalBehalten } from './sync.js';
 import { SERVER } from './config.js';
 import { kostenRechnen, kostenCsv, kostenEinstellungen, euro, STANDARD as KOSTEN_STANDARD, PREISE_STAND } from './kosten.js';
 
-const APP_VERSION = '1.13.0';
+const APP_VERSION = '1.14.0';
 const $ = s => document.querySelector(s);
 // Vorlesen mit der in den Einstellungen gewählten Stimme und dem Tempo dieses Geräts
 // Vorlesen: Server-Stimme (KugelAudio „Tanja“), wenn eingerichtet und gewählt; sonst oder bei Fehler die Stimme des Geräts
@@ -178,7 +179,7 @@ const inhalt = $('#inhalt');
 const S = {
   einst: {}, projekte: [], kontakte: [], eingang: [], termine: [], aufgaben: [],
   tab: 'projekte', ansicht: null, // {typ:'projekt'|'kontakt', id}
-  tagAuswahl: isoTag(new Date()), suche: '', laeuft: new Set(), archivAuf: false, standLaeuft: new Set()
+  tagAuswahl: isoTag(new Date()), suche: '', laeuft: new Set(), archivAuf: false, standLaeuft: new Set(), listeAuf: {}
 };
 
 async function laden() {
@@ -373,6 +374,18 @@ function abendKarte() {
     <div class="entwurf">Gesprächsinhalte, Notizen oder ein Zettel: einfach sagen oder fotografieren.</div>
     <div class="knoepfe"><button class="knopf" data-a="abend-nein">Heute nicht</button><button class="knopf ja" data-a="abend-ja">${ic('i-mic')}Sprechen</button></div></div>`;
 }
+// Einheitlich auf allen drei Reitern: oben, was heute los ist; darunter die ganze Liste, eingeklappt, mit Suche.
+// Die Liste ist offen, wenn oben nichts steht oder gesucht wird; sonst merkt sich klaudi, was du zuletzt gewählt hast.
+const listeOffen = (tab, obenLeer) => S.suche.trim() ? true : (S.listeAuf[tab] ?? obenLeer);
+const klappZeile = (tab, icon, titel, unter, auf) => `<button class="plist klappzeile" data-a="liste-klapp" data-tab="${tab}" data-auf="${auf ? 1 : 0}" aria-expanded="${auf}">
+    <span class="ordner">${ic(icon)}</span><span class="txt"><b>${esc(titel)}</b><small>${esc(unter)}</small></span><span class="anz">${auf ? '−' : '+'}</span></button>`;
+const sucheFeld = platzhalter => `<label class="suche">${ic('i-such')}<input id="suche" placeholder="${esc(platzhalter)}" value="${esc(S.suche)}"></label>`;
+function sucheVerbinden(neuZeichnen) {
+  const s = $('#suche'); if (!s) return;
+  s.oninput = () => { S.suche = s.value; const pos = s.selectionStart; neuZeichnen(); const n = $('#suche'); n.focus(); n.setSelectionRange(pos, pos); };
+}
+const uhrzeit = z => new Date(z).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+
 function renderStart() {
   const o = offen(), nz = nichtZugeordnet();
   const q = S.suche.trim();
@@ -380,9 +393,11 @@ function renderStart() {
     const eintr = S.eingang.filter(e => e.projektId === p.id).sort((a, b) => b.zeit.localeCompare(a.zeit));
     return { p, eintr, letzt: eintr[0], neu: eintr.filter(ungelesen).length };
   });
-  const aktiv = alle.filter(x => x.p.status !== 'abgeschlossen')
-    .sort((a, b) => (b.neu > 0) - (a.neu > 0) || (b.letzt?.zeit || b.p.erstellt || '').localeCompare(a.letzt?.zeit || a.p.erstellt || ''));
-  const archiv = alle.filter(x => x.p.status === 'abgeschlossen');
+  const abc = (a, b) => a.p.name.localeCompare(b.p.name, 'de');
+  const aktiv = alle.filter(x => x.p.status !== 'abgeschlossen').sort(abc);
+  const archiv = alle.filter(x => x.p.status === 'abgeschlossen').sort(abc);
+  // Heute: das lauteste Projekt zuerst (meiste Nachrichten, Notizen und Termine heute)
+  const laut = q ? [] : projekteHeute(S.projekte, daten(), { istNeu: ungelesen });
   let h = abendKarte();
   if (!q) {
     if (o.length) {
@@ -390,28 +405,39 @@ function renderStart() {
       for (const e of o) { h += eingangZeile(e); if (e.vorlage) h += vorlageKarte(e); }
     }
     if (nz.length) h += `<button class="plist nz" data-a="nz-liste"><span class="ordner">${ic('i-ordner')}</span><span class="txt"><b>Nicht zugeordnet</b><small>Zuordnen, neues Projekt oder nicht speichern</small></span><span class="anz neu">${nz.length}</span></button>`;
-    if (!o.length && !nz.length && !h) h += `<div class="leer"><b>Alles erledigt.</b><br>Frag klaudi über den Sprech-Knopf unten oder halte etwas fest${waDirekt() ? '. WhatsApp kommt von selbst rein' : ''}.</div>`;
+    if (S.projekte.length) {
+      h += `<p class="label">Heute</p>`;
+      h += laut.length ? laut.map(({ p, anzahl, neu, letzt }) => `<button class="plist" data-a="projekt" data-id="${p.id}">
+        <span class="ordner">${ic('i-ordner')}</span>
+        <span class="txt"><b>${esc(p.name)}</b><small>${esc([anzahl ? anzahl + ' heute' : '', letzt ? (KANAELE[letzt.kanal]?.name || '') + ' ' + zeitKurz(letzt.zeit) : '', (letzt?.vorlage?.titel || '').slice(0, 40)].filter(Boolean).join(' · '))}</small></span>
+        ${neu ? `<span class="chip">Neu</span>` : `<span class="anz laut">${anzahl}</span>`}</button>`).join('')
+        : `<div class="leer klein">Heute noch nichts los.</div>`;
+    }
+    if (!o.length && !nz.length && !h && !S.projekte.length) h += `<div class="leer"><b>Alles erledigt.</b><br>Frag klaudi über den Sprech-Knopf unten oder halte etwas fest${waDirekt() ? '. WhatsApp kommt von selbst rein' : ''}.</div>`;
   }
-  h += `<label class="suche">${ic('i-such')}<input id="suche" placeholder="Name, Straße, Nummer, Firma oder Thema" value="${esc(S.suche)}"></label>`;
-  h += `<p class="label">${q ? aktiv.length + archiv.length + ' Treffer' : 'Projekte'} <button data-a="neues-projekt">+ Neu</button></p>`;
+  h += `<p class="label">${q ? aktiv.length + archiv.length + ' Treffer' : 'Alle Projekte'} <button data-a="neues-projekt">+ Neu</button></p>`;
+  h += sucheFeld('Name, Straße, Nummer, Firma oder Thema');
+  const auf = listeOffen('projekte', !laut.length);
+  if (!q && S.projekte.length) h += klappZeile('projekte', 'i-ordner', `${aktiv.length} ${aktiv.length === 1 ? 'laufendes Projekt' : 'laufende Projekte'}`, `A bis Z${archiv.length ? ', ' + archiv.length + ' abgeschlossen' : ''}`, auf);
   if (!alle.length) h += q ? `<div class="leer">Nichts gefunden. Frag klaudi per Sprache, dort zählen auch Nachrichten.</div>` : `<div class="leer">Noch keine Projekte. Lege eins an oder füge dein Startpaket unter ••• → Einstellungen ein.</div>`;
   const zeile = ({ p, eintr, letzt, neu }) => `<button class="plist ${p.status === 'abgeschlossen' ? 'ohne' : ''}" data-a="projekt" data-id="${p.id}">
       <span class="ordner">${ic('i-ordner')}</span>
       <span class="txt"><b>${esc(p.name)}</b><small>${letzt ? esc(KANAELE[letzt.kanal]?.name || '') + ' · ' + zeitKurz(letzt.zeit) + ' · ' + esc((letzt.vorlage?.titel || '').slice(0, 40)) : esc(p.adresse || p.status || 'läuft')}</small></span>
       ${neu ? `<span class="chip">Neu</span>` : `<span class="anz">${eintr.length}</span>`}</button>`;
-  h += aktiv.map(zeile).join('');
-  if (archiv.length) {
-    const auf = S.archivAuf || q;
-    h += `<button class="plist ohne" data-a="archiv"><span class="ordner">${ic('i-ordner')}</span><span class="txt"><b>Archiv</b><small>${archiv.length} abgeschlossen</small></span><span class="anz">${auf ? '−' : '+'}</span></button>`;
-    if (auf) h += archiv.map(zeile).join('');
+  if (auf) {
+    h += aktiv.map(zeile).join('');
+    if (archiv.length) {
+      const archivAuf = S.archivAuf || q;
+      h += `<button class="plist ohne" data-a="archiv"><span class="ordner">${ic('i-ordner')}</span><span class="txt"><b>Archiv</b><small>${archiv.length} abgeschlossen</small></span><span class="anz">${archivAuf ? '−' : '+'}</span></button>`;
+      if (archivAuf) h += archiv.map(zeile).join('');
+    }
   }
   if (q) {
     const ks = S.kontakte.filter(k => treffer(q, [k.name, k.firma, k.tel, k.email, k.gewerk, k.rolle, k.notiz])).slice(0, 8);
     if (ks.length) h += `<p class="label">Kontakte</p>` + ks.map(k => `<button class="zeile" data-a="kontakt" data-id="${k.id}">${avatar(k.name)}<span class="txt"><b>${esc(k.name)}</b><small>${esc([k.rolle, k.gewerk, k.firma].filter(Boolean).join(' · '))}</small></span></button>`).join('');
   }
   inhalt.innerHTML = h;
-  const s = $('#suche');
-  s.oninput = () => { S.suche = s.value; const pos = s.selectionStart; renderStart(); const n = $('#suche'); n.focus(); n.setSelectionRange(pos, pos); };
+  sucheVerbinden(renderStart);
 }
 
 function renderNichtZugeordnet() {
@@ -532,7 +558,12 @@ function projektAufgabenBlatt(pid) {
     ${termine.map(terminZeile).join('') || '<div class="leer">Keine anstehenden Termine.</div>'}`);
   $('#blatt').dataset.projektAufgaben = pid;
 }
-const aufgabeZeile = a => `<button class="projekt aufgabe" data-a="aufgabe" data-id="${a.id}"><span class="punkt ${a.erledigt ? '' : 'an'}"></span><span><b style="${a.erledigt ? 'text-decoration:line-through;color:var(--l)' : ''}">${esc(a.text)}</b><small>${esc([S.ansicht?.typ === 'projekt' ? '' : projekt(a.projektId)?.name, a.faellig ? 'bis ' + a.faellig.split('-').reverse().join('.') : ''].filter(Boolean).join(' · '))}</small></span></button>`;
+const aufgabeZeile = a => {
+  const ueber = ueberfaellig(a, isoTag(new Date())), heute = !a.erledigt && a.faellig === isoTag(new Date());
+  const datum = a.faellig ? a.faellig.split('-').reverse().slice(0, 2).join('.') + '.' + (a.faellig.slice(0, 4) === isoTag(new Date()).slice(0, 4) ? '' : a.faellig.slice(0, 4)) : '';
+  const wann = a.faellig ? (ueber ? 'überfällig seit ' + datum : heute ? 'heute fällig' : 'bis ' + datum) : '';
+  return `<button class="projekt aufgabe${ueber ? ' ueber' : ''}" data-a="aufgabe" data-id="${a.id}"><span class="punkt ${a.erledigt ? '' : 'an'}"></span><span><b style="${a.erledigt ? 'text-decoration:line-through;color:var(--l)' : ''}">${esc(a.text)}</b><small>${esc([S.ansicht?.typ === 'projekt' ? '' : projekt(a.projektId)?.name, wann].filter(Boolean).join(' · '))}</small></span></button>`;
+};
 function aufgabeBlatt(id) {
   const a = S.aufgaben.find(x => x.id === id); if (!a) return;
   const quelle = a.quelle && S.eingang.find(e => e.id === a.quelle);
@@ -561,21 +592,48 @@ function terminZeile(t) {
   return `<button class="termin" data-a="termin" data-id="${t.id}"><time>${t.uhrzeit || 'ganzt.'}${heute || S.tab === 'kalender' ? '' : `<br><small>${t.datum.split('-').reverse().slice(0, 2).join('.')}.</small>`}</time><span><b>${esc(p?.name || t.titel)}</b><small>${esc(p ? t.titel : '')}${t.kontaktId && kontakt(t.kontaktId) ? ' · ' + esc(kontakt(t.kontaktId).name) : ''}</small></span></button>`;
 }
 
+// Kontakte: oben, mit wem du heute geschrieben hast (ein- und ausgehend), Gestern und die Tage davor aufklappbar; darunter alle Kontakte A bis Z
+function kommZeile(g) {
+  const k = kontakt(g.kontaktId), e = g.letzte;
+  const name = k?.name || e.waName || e.von || e.tel || e.email || 'Unbekannt';
+  const proj = g.projektIds.map(projekt).filter(Boolean).map(p => p.name);
+  const text = (e.richtung === 'aus' ? 'Du: ' : '') + (e.vorlage?.zusammenfassung || e.text || (e.fotos?.length ? e.fotos.length + ' Foto(s)' : ''));
+  const unter = [uhrzeit(e.zeit), proj.slice(0, 2).join(', '), text.slice(0, 90)].filter(Boolean).join(' · ');
+  const zaehler = g.anzahl > 1 ? `${g.anzahl} Nachrichten${g.aus && g.ein ? ` (${g.aus} von dir)` : g.aus ? ' von dir' : ''}` : '';
+  return `<button class="zeile komm" ${k ? `data-a="kontakt" data-id="${k.id}"` : `data-a="eingang" data-id="${e.id}"`}>${avatar(name, e.kanal)}
+    <span class="txt"><b>${esc(name)}</b><small>${esc(unter)}</small>${zaehler ? `<small class="zaehler">${esc(zaehler)}</small>` : ''}</span>
+    ${k ? (e.richtung === 'aus' ? `<span class="chip grau">Gesendet</span>` : '') : `<span class="chip">Zuordnen</span>`}</button>`;
+}
 function renderKontakte() {
   const q = S.suche.trim().toLowerCase();
   const liste = S.kontakte.filter(k => !q || treffer(q, [k.name, k.firma, k.rolle, k.gewerk, ...nummernVon(k), ...adressenVon(k)])).sort((a, b) => a.name.localeCompare(b.name, 'de'));
   const doppelt = doppelteFinden(S.kontakte, S.einst.nichtDoppelt || []);
-  let h = `<label class="suche">${ic('i-such')}<input id="suche" placeholder="Name, Firma oder Gewerk" value="${esc(S.suche)}"></label>
-    ${doppelt.length ? `<button class="plist nz" data-a="doppelte"><span class="ordner">${ic('i-person')}</span><span class="txt"><b>Mögliche Doppelte</b><small>Prüfen und zusammenführen</small></span><span class="anz neu">${doppelt.length}</span></button>` : ''}
-    <p class="label">${liste.length} Kontakte <button data-a="kontakt-neu">+ Neu</button></p>`;
-  if (!liste.length) h += `<div class="leer">Keine Kontakte. Kontakte entstehen von selbst, wenn klaudi einen neuen Absender erkennt.</div>`;
-  for (const k of liste) {
+  const komm = kommunikation(S.eingang, { istKontakt: id => !!kontakt(id) });
+  let h = '';
+  if (!q) {
+    h += `<p class="label">Heute</p>`;
+    h += komm.heute.length ? komm.heute.map(kommZeile).join('') : `<div class="leer klein">Heute noch mit niemandem geschrieben.</div>`;
+    for (const [teil, titel] of [['gestern', 'Gestern'], ['woche', 'Davor (bis 7 Tage)']]) {
+      if (komm[teil].length) h += `<details class="klapp" data-klapp="${teil}"><summary>${titel} (${komm[teil].length})</summary>${komm[teil].map(kommZeile).join('')}</details>`;
+    }
+    if (doppelt.length) h += `<button class="plist nz" data-a="doppelte"><span class="ordner">${ic('i-person')}</span><span class="txt"><b>Mögliche Doppelte</b><small>Prüfen und zusammenführen</small></span><span class="anz neu">${doppelt.length}</span></button>`;
+  }
+  h += `<p class="label">${q ? liste.length + ' Treffer' : 'Alle Kontakte'} <button data-a="kontakt-neu">+ Neu</button></p>`;
+  h += sucheFeld('Name, Firma, Gewerk oder Nummer');
+  const auf = listeOffen('kontakte', !komm.heute.length);
+  if (!q && S.kontakte.length) h += klappZeile('kontakte', 'i-person', `${liste.length} Kontakte`, 'A bis Z', auf);
+  if (!liste.length) h += q ? `<div class="leer">Kein Kontakt gefunden.</div>` : `<div class="leer">Keine Kontakte. Kontakte entstehen von selbst, wenn klaudi einen neuen Absender erkennt.</div>`;
+  if (auf) for (const k of liste) {
     const n = S.projekte.filter(p => (p.beteiligte || []).some(b => b.kontaktId === k.id)).length;
     h += `<button class="zeile" data-a="kontakt" data-id="${k.id}">${avatar(k.name)}<span class="txt"><b>${esc(k.name)}</b><small>${esc([k.rolle, k.gewerk, n ? n + (n === 1 ? ' Projekt' : ' Projekte') : ''].filter(Boolean).join(' · '))}</small></span></button>`;
   }
   inhalt.innerHTML = h;
-  const s = $('#suche');
-  s.oninput = () => { S.suche = s.value; const pos = s.selectionStart; renderKontakte(); const n = $('#suche'); n.focus(); n.setSelectionRange(pos, pos); };
+  for (const d of inhalt.querySelectorAll('details.klapp')) {
+    const k = 'klapp:kontakte:' + d.dataset.klapp;
+    if (S[k]) d.open = true;
+    d.ontoggle = () => { S[k] = d.open; };
+  }
+  sucheVerbinden(renderKontakte);
 }
 
 function renderKontakt(id) {
@@ -616,9 +674,14 @@ function renderKalender() {
     <button class="nav" data-a="woche" data-d="7" aria-label="Nächste Woche" style="transform:scaleX(-1)">${ic('i-zurueck')}</button></div>`;
   h += amTag.length ? amTag.map(terminZeile).join('') : `<div class="leer">Keine Termine an diesem Tag.</div>`;
   h += `<div class="knoepfe"><button class="knopf" data-a="termin-neu">${ic('i-plus')}Termin</button>${verbunden() ? `<button class="knopf" data-a="kal-abo">${ic('i-kal')}${S.einst.kalenderAbo ? 'Kalender-Abo' : 'iPhone-Kalender abonnieren'}</button>` : amTag.length ? `<button class="knopf" data-a="tag-ics">${ic('i-kal')}In iPhone-Kalender</button>` : ''}</div>`;
-  const offeneA = S.aufgaben.filter(a => !a.erledigt).sort((a, b) => (a.faellig || '9').localeCompare(b.faellig || '9'));
-  if (offeneA.length) {
-    h += `<p class="label">Offene Aufgaben</p>` + offeneA.slice(0, 12).map(aufgabeZeile).join('');
+  // Darunter: was heute fällig ist (Überfälliges rot und zuerst), der Rest eingeklappt
+  const { faellig, ueberfaellig: n, rest } = aufgabenHeute(S.aufgaben, { heute });
+  h += `<p class="label">Heute fällig${n ? ` <small class="rot">${n} überfällig</small>` : ''}</p>`;
+  h += faellig.length ? faellig.map(aufgabeZeile).join('') : `<div class="leer klein">Heute ist keine Aufgabe fällig.</div>`;
+  if (rest.length) {
+    const auf = listeOffen('kalender', !faellig.length);
+    h += klappZeile('kalender', 'i-haken', `${rest.length} ${rest.length === 1 ? 'weitere offene Aufgabe' : 'weitere offene Aufgaben'}`, 'nach Fälligkeit, ohne Datum am Ende', auf);
+    if (auf) h += rest.map(aufgabeZeile).join('');
   }
   inhalt.innerHTML = h;
 }
@@ -674,7 +737,20 @@ function zeigeEingang(id) {
   if (e.fotos?.length) h += `<div class="fotos" style="margin-top:8px">${e.fotos.map(f => `<img src="${f}" alt="">`).join('')}</div>`;
   if (e.status === 'abgelegt' && !e.gelesen) setTimeout(() => gelesenMarkieren([e]), 800);
 
-  if (e.richtung === 'aus') { blatt(h); return; }
+  // Selbst gesendet: nichts zu bestätigen. Fehlt Kontakt oder Projekt, hier zuordnen.
+  if (e.richtung === 'aus') {
+    h += `<h3>Zuordnung</h3>
+      <div class="feld"><span>Empfänger</span><input type="hidden" id="z-kontakt" value="${esc(kontakt(e.kontaktId) ? e.kontaktId : '')}"><div id="z-k-box"></div></div>
+      <label class="feld"><span>Projekt</span><select id="z-projekt">${optionenProjekte(e.projektId)}<option value="__frei">+ Neues Projekt anlegen …</option></select></label>
+      <label class="feld" id="z-np" hidden><span>Name des neuen Projekts</span><input id="z-np-name" placeholder="z.B. Musterweg 3, Umbau"></label>
+      <div class="knoepfe" style="margin-top:16px"><button class="knopf dunkel" data-a="erledigen" data-id="${e.id}">Fertig</button></div>
+      <div class="knoepfe"><button class="knopf klein" data-a="eingang-loeschen" data-id="${e.id}" style="color:var(--o-tief)">Löschen</button></div>`;
+    blatt(h);
+    $('#blatt').dataset.eingang = e.id;
+    absenderZeichnen(e);
+    $('#z-projekt').onchange = () => { $('#z-np').hidden = $('#z-projekt').value !== '__frei'; if (!$('#z-np').hidden) $('#z-np-name').focus(); };
+    return;
+  }
 
   if (S.laeuft.has(e.id)) {
     h += `<div class="denkt"><i></i>klaudi ordnet zu …</div>`;
@@ -1884,6 +1960,7 @@ document.addEventListener('click', async ev => {
     }
     case 'nz-weg': nichtSpeichern(S.eingang.find(x => x.id === id)); break;
     case 'archiv': S.archivAuf = !S.archivAuf; render(); break;
+    case 'liste-klapp': S.listeAuf[b.dataset.tab] = b.dataset.auf !== '1'; render(); break;
     case 'sperre-weg': {
       // Nur die eine Zeile entfernen: Liste bleibt offen, Suche und ungespeicherte Eingaben im Blatt bleiben erhalten
       const g = (S.einst.gesperrt || []).filter(x => sperrSchluessel(x) !== b.dataset.k);
