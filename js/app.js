@@ -9,7 +9,7 @@ import { vormerken, allesVormerken, anmelden, abgleichen, nehmen, lokalBehalten 
 import { SERVER } from './config.js';
 import { kostenRechnen, kostenCsv, kostenEinstellungen, euro, STANDARD as KOSTEN_STANDARD, PREISE_STAND } from './kosten.js';
 
-const APP_VERSION = '1.11.1';
+const APP_VERSION = '1.12.0';
 const $ = s => document.querySelector(s);
 // Vorlesen mit der in den Einstellungen gewählten Stimme und dem Tempo dieses Geräts
 // Vorlesen: Server-Stimme (KugelAudio „Tanja“), wenn eingerichtet und gewählt; sonst oder bei Fehler die Stimme des Geräts
@@ -398,7 +398,7 @@ function standPunktBlatt(pid, punktId) {
     ${x?.widerspruch ? `<div class="hinweis warn">Eine neuere Nachricht widerspricht: ${esc(x.hinweis || '')}</div>` : ''}
     <label class="feld"><span>Thema</span><select id="sp-thema">${[...new Set([...STAND_THEMEN, x?.thema].filter(Boolean))].map(t => `<option ${t === (x?.thema || STAND_THEMEN[0]) ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></label>
     <label class="feld"><span>Aussage</span><textarea id="sp-text" style="min-height:90px">${esc(x?.text || '')}</textarea><small>Was du hier schreibst, behält klaudi, bis eine neuere Nachricht klar widerspricht.</small></label>
-    <div class="knoepfe">${x?.widerspruch ? '<button class="knopf" id="sp-stimmt">Stimmt so</button>' : ''}<button class="knopf ja" id="sp-ok">Speichern</button></div>
+    <div class="knoepfe fest">${x?.widerspruch ? '<button class="knopf" id="sp-stimmt">Stimmt so</button>' : ''}<button class="knopf ja" id="sp-ok">Speichern</button></div>
     ${quellen.length ? `<h3>Quelle${quellen.length > 1 ? 'n' : ''}</h3>` + quellen.map(e => eingangZeile(e, { chip: false })).join('') : neu ? '' : '<p class="hinweis">Ohne Quelle.</p>'}
     ${neu ? '' : '<div class="knoepfe"><button class="knopf klein" id="sp-weg" style="color:var(--o-tief)">Aussage entfernen</button></div>'}`);
   const sichern = async aend => {
@@ -970,7 +970,7 @@ function sprechErgebnis(gesagt, r, gesetzt = '') {
       ${projekt(r.projekt_id) ? `<div class="kz"><span>Projekt</span><b>${esc(projekt(r.projekt_id).name)}</b></div>` : ''}
       ${t.notiz ? `<div class="kz"><span>Notiz</span><b>${esc(t.notiz)}</b></div>` : ''}
       ${t.erinnerung_min ? `<div class="kz"><span>Erinnerung</span><b>${t.erinnerung_min >= 1440 ? Math.round(t.erinnerung_min / 1440) + ' Tag(e)' : t.erinnerung_min + ' Min.'} vorher</b></div>` : ''}${warnHinweis(r)}</div>
-      <div class="knoepfe"><button class="knopf" data-a="zu">Nicht eintragen</button><button class="knopf ja dunkel" id="t-ok" ${t.datum ? '' : 'disabled'}>Ja, eintragen</button></div>`);
+      <div class="knoepfe fest"><button class="knopf" data-a="zu">Nicht eintragen</button><button class="knopf ja dunkel" id="t-ok" ${t.datum ? '' : 'disabled'}>Ja, eintragen</button></div>`);
     $('#t-ok').onclick = async () => {
       const neu = await speichern('termine', { id: neueId('t'), projektId: projekt(r.projekt_id) ? r.projekt_id : '', kontaktId: kontakt(t.kontakt_id) ? t.kontakt_id : '', titel: t.titel, datum: t.datum, uhrzeit: t.uhrzeit, dauerMin: t.dauer_min || 60, notiz: t.notiz, erinnerungMin: t.erinnerung_min || 0, quelle: 'sprache' });
       blattZu(); render();
@@ -1053,7 +1053,7 @@ function projektFormular(p = {}) {
     <label class="feld"><span>Kurznamen</span><input id="p-kurz" value="${esc((p.kurznamen ?? kurznamenVorschlag({ name: p.name || '' })).join(', '))}" placeholder="z.B. B12, Birken"><small>So erkennt klaudi das Projekt, wenn du es nennst. Mit Komma trennen.</small></label>
     <label class="feld"><span>Status</span><select id="p-status">${['läuft', 'Planung', 'pausiert', 'Gewährleistung', 'abgeschlossen'].map(s => `<option ${s === (p.status || 'läuft') ? 'selected' : ''}>${s}</option>`).join('')}</select></label>
     <label class="feld"><span>Regeln für klaudi</span><textarea id="p-regeln" placeholder="z.B. Absender ist immer der Bauherr, nie „Bauleitung“ schreiben">${esc(p.regeln || '')}</textarea><small>Gilt für alle Entwürfe in diesem Projekt.</small></label>
-    <div class="knoepfe"><button class="knopf ja" id="p-ok">Speichern</button></div>
+    <div class="knoepfe fest"><button class="knopf ja" id="p-ok">Speichern</button></div>
     ${p.id ? `<div class="knoepfe"><button class="knopf klein" id="p-weg" style="color:var(--o-tief)">Projekt löschen</button></div>` : ''}`);
   $('#p-ok').onclick = async () => {
     const name = $('#p-name').value.trim(); if (!name) return toast('Bitte einen Namen eingeben.');
@@ -1080,7 +1080,7 @@ function kontaktFormular(k = {}, { projektId } = {}) {
     <label class="feld"><span>E-Mail</span><input id="c-email" type="email" value="${esc(k.email || '')}"></label>
     <label class="feld"><span>Weitere Adressen</span><input id="c-emails" value="${esc((k.emails || []).join(', '))}" placeholder="mit Komma trennen"></label>
     <label class="feld"><span>Notiz</span><textarea id="c-notiz" style="min-height:70px">${esc(k.notiz || '')}</textarea></label>
-    <div class="knoepfe"><button class="knopf ja" id="c-ok">Speichern</button></div>
+    <div class="knoepfe fest"><button class="knopf ja" id="c-ok">Speichern</button></div>
     ${k.id ? `<div class="knoepfe"><button class="knopf klein" id="c-weg" style="color:var(--o-tief)">Kontakt löschen</button></div>` : ''}`);
   $('#c-ok').onclick = async () => {
     const name = $('#c-name').value.trim(); if (!name) return toast('Bitte einen Namen eingeben.');
@@ -1160,7 +1160,7 @@ function aufgabeFormular(projektId) {
   blatt(kopfBlatt('Neue Aufgabe') + `
     <label class="feld"><span>Was ist zu tun?</span><input id="a-text"></label>
     <label class="feld"><span>Fällig bis</span><input id="a-faellig" type="date"></label>
-    <div class="knoepfe"><button class="knopf ja" id="a-ok">Speichern</button></div>`);
+    <div class="knoepfe fest"><button class="knopf ja" id="a-ok">Speichern</button></div>`);
   $('#a-ok').onclick = async () => {
     const text = $('#a-text').value.trim(); if (!text) return;
     await speichern('aufgaben', { id: neueId('a'), projektId, text, faellig: $('#a-faellig').value, erledigt: false });
@@ -1249,6 +1249,24 @@ function vergleichBlatt() {
   };
 }
 
+// „Nicht speichern“: ausgeschlossene Absender als aufklappbare Liste mit Suchfeld, alphabetisch
+const sperrName = g => g.name || g.tel || g.email || '';
+const sperrSchluessel = g => [g.name || '', g.tel || '', g.email || ''].join('|');
+function sperrListeHtml(liste) {
+  if (!liste.length) return '<p class="hinweis">Von niemandem ausgeschlossen. Über „Nicht speichern“ an einer Nachricht lässt sich ein Absender ausschließen.</p>';
+  const sortiert = [...liste].sort((a, b) => sperrName(a).localeCompare(sperrName(b), 'de', { sensitivity: 'base', numeric: true }));
+  return `<details class="sperr-wahl" id="e-sperr"><summary><span id="e-sperr-anz">${liste.length} Absender ausgeschlossen</span></summary>
+    <div class="sperr-inhalt"><label class="suche">${ic('i-such')}<input id="e-sperr-such" type="search" placeholder="Absender suchen" autocomplete="off" enterkeyhint="search"></label>
+    <div class="sperr-liste">${sortiert.map(g => `<div class="sperre" data-such="${esc([g.name, g.tel, g.email].filter(Boolean).join(' ').toLowerCase())}"><span><b>${esc(sperrName(g))}</b>${g.name && (g.tel || g.email) ? `<small>${esc(g.tel || g.email)}</small>` : ''}</span><button class="knopf klein" data-a="sperre-weg" data-k="${esc(sperrSchluessel(g))}">Wieder speichern</button></div>`).join('')}</div>
+    <p class="hinweis" id="e-sperr-leer" hidden>Kein Absender passt zur Suche.</p></div></details>`;
+}
+function sperrFiltern() {
+  const q = ($('#e-sperr-such')?.value || '').trim().toLowerCase(), ziffern = q.replace(/\D/g, '').replace(/^0+/, ''); // 0170 … findet auch +49 170 …
+  let n = 0;
+  document.querySelectorAll('#e-sperr .sperre').forEach(z => { const t = z.dataset.such, passt = !q || t.includes(q) || (ziffern.length >= 3 && t.replace(/\D/g, '').includes(ziffern)); z.hidden = !passt; if (passt) n++; });
+  const leer = $('#e-sperr-leer'); if (leer) leer.hidden = n > 0;
+}
+
 function einstellungenBlatt() {
   const e = S.einst;
   blatt(kopfBlatt('Einstellungen') + `
@@ -1270,7 +1288,7 @@ function einstellungenBlatt() {
     ${verbunden() ? `<h3>Verbindungen</h3><div id="verb"><p class="hinweis">Lade den Stand vom Server …</p></div>` : ''}
     ${verbunden() ? `<h3>Kosten</h3><div id="kosten-kurz"><p class="hinweis">Lade die Kosten vom Server …</p></div><div class="knoepfe"><button class="knopf" id="e-kosten">Kosten im Detail</button></div>` : ''}
     <h3>Nicht speichern</h3>
-    ${(e.gesperrt || []).length ? (e.gesperrt || []).map((g, i) => `<div class="sperre"><span>${esc(g.name || g.tel || g.email)}${g.name && (g.tel || g.email) ? ' · ' + esc(g.tel || g.email) : ''}</span><button class="knopf klein" data-a="sperre-weg" data-i="${i}">Wieder speichern</button></div>`).join('') : '<p class="hinweis">Von niemandem ausgeschlossen. Über „Nicht speichern“ an einer Nachricht lässt sich ein Absender ausschließen.</p>'}
+    ${sperrListeHtml(e.gesperrt || [])}
     <h3>Konto</h3>
     ${verbunden() ? `<div class="hinweis">Angemeldet am Server ${esc(S.einst.server.replace(/^https:\/\//, ''))}. Alle Geräte mit diesem Passwort sehen dieselben Daten.${S.einst.syncZeit ? ' Zuletzt abgeglichen ' + zeitKurz(new Date(S.einst.syncZeit).toISOString()) + '.' : ''}</div>
     <div class="knoepfe"><button class="knopf" id="e-sync">Jetzt abgleichen</button><button class="knopf" id="e-abmelden">Abmelden</button></div>`
@@ -1285,7 +1303,7 @@ function einstellungenBlatt() {
     </details>
     <label class="feld"><span>Gründlichkeit</span><select id="e-effort">${[['low', 'schnell'], ['medium', 'mittel'], ['high', 'gründlich']].map(([v, n]) => `<option value="${v}" ${(e.effort || 'low') === v ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
     <div class="knoepfe"><button class="knopf" id="e-test">KI testen</button>${verbunden() ? '<button class="knopf" id="e-vergleich">KI vergleichen</button>' : ''}</div>
-    <div class="knoepfe"><button class="knopf ja" id="e-ok">Speichern</button></div>
+    <div class="knoepfe fest"><button class="knopf ja" id="e-ok">Speichern</button></div>
     <h3>Daten</h3>
     <label class="feld"><span>Startpaket einfügen</span><textarea id="e-paket" style="min-height:70px" placeholder="Code aus dem Chat hier einfügen"></textarea></label>
     <div class="knoepfe"><button class="knopf" id="e-paket-ok">Startpaket laden</button></div>
@@ -1318,6 +1336,7 @@ function einstellungenBlatt() {
   if (verbunden()) faehigkeitenHolen({ still: true }).then(() => stimmenFuellen());
   if (verbunden()) verbindungenLaden();
   if (verbunden()) kostenKurzLaden();
+  $('#e-sperr-such') && ($('#e-sperr-such').oninput = sperrFiltern);
   $('#e-kosten') && ($('#e-kosten').onclick = () => kostenBlatt());
   $('#e-probe').onclick = ev => vorlesenTaste(ev.currentTarget, 'Guten Morgen. Erika Elektro schreibt: Das Kabel im Erdgeschoss liegt, die Abnahme kann am Freitag um acht Uhr kommen.', { stimme: $('#e-stimme').value, tempo: $('#e-tempo').value });
   const abendLesen = () => { const an = $('#e-abend').checked, uhrzeit = $('#e-abend-zeit').value || '18:30', a = S.einst.abendfrage || {}; return { an, uhrzeit, seit: an && a.an && a.seit ? a.seit : isoTag(new Date()) }; };
@@ -1753,8 +1772,13 @@ document.addEventListener('click', async ev => {
     case 'nz-weg': nichtSpeichern(S.eingang.find(x => x.id === id)); break;
     case 'archiv': S.archivAuf = !S.archivAuf; render(); break;
     case 'sperre-weg': {
-      const g = [...(S.einst.gesperrt || [])]; g.splice(+b.dataset.i, 1);
-      await einstSpeichern({ ...S.einst, gesperrt: g }); blattZu(); einstellungenBlatt(); toast('Wird wieder gespeichert.'); break;
+      // Nur die eine Zeile entfernen: Liste bleibt offen, Suche und ungespeicherte Eingaben im Blatt bleiben erhalten
+      const g = (S.einst.gesperrt || []).filter(x => sperrSchluessel(x) !== b.dataset.k);
+      await einstSpeichern({ ...S.einst, gesperrt: g });
+      const box = $('#e-sperr');
+      if (box && g.length) { b.closest('.sperre').remove(); $('#e-sperr-anz').textContent = `${g.length} Absender ausgeschlossen`; sperrFiltern(); }
+      else if (box) box.outerHTML = sperrListeHtml(g);
+      toast('Wird wieder gespeichert.'); break;
     }
     case 'gmail': gmailVerbinden(); break;
     case 'unipile': try { const d = await worker('/api/unipile', { method: 'POST', body: '{}' }); toast(d.neu ? 'Unipile ist verbunden. Neue WhatsApp-Nachrichten kommen jetzt von selbst.' : 'Unipile war schon verbunden.', 4000); if ($('#verb')) verbindungenLaden(); } catch (err) { toast(err.message, 12000); } break;

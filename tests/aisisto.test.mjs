@@ -132,13 +132,81 @@ test('Nicht zugeordnet und „Nicht speichern“: Sperre gilt ab der nächsten N
   assert.equal((await eingang(p)).length, 0);
   // Einstellungen: Sperre sichtbar und aufhebbar
   await p.click('#f-mehr'); await p.click('#blatt [data-m="einst"]');
+  await text(p, '1 Absender ausgeschlossen');
+  await p.click('#e-sperr summary');
   await text(p, 'Fenster Rabatt');
   await p.click('[data-a="sperre-weg"]');
   await toast(p, /wieder gespeichert/);
   assert.ok(!(await p.locator('#blatt [data-a="sperre-weg"]').count()), 'Liste leer');
+  await text(p, 'Von niemandem ausgeschlossen');
   await p.click('#blatt [data-a="zu"]');
   await erfassen(p, { von: 'Fenster Rabatt', text: 'Neue Aktion' });
   await warteBis(async () => p.claude.length === n + 1);
+  assert.deepEqual(p.fehler, []);
+  await ctx.close();
+});
+
+test('Nicht speichern: lange Liste als Auswahl mit Suchfeld, alphabetisch, Aufheben lässt Liste offen', async () => {
+  const { ctx, p } = await geraet();
+  await p.evaluate(async () => { const { einstellungen, einstellungenSpeichern } = await import('/js/db.js');
+    const e = await einstellungen();
+    await einstellungenSpeichern({ ...e, gesperrt: [{ name: 'Zeitarbeit Nord' }, { name: 'baumarkt Angebote', email: 'news@baumarkt.example' }, { tel: '+49 151 0000111' }, { name: 'Ärger Versand' }, { name: 'Fenster Rabatt', tel: '+49 170 0000222' }, { email: 'info@werbung.example' }] }); });
+  await p.reload();
+  await sichtbar(p, '#f-mehr');
+  await p.click('#f-mehr'); await p.click('#blatt [data-m="einst"]');
+  await text(p, '6 Absender ausgeschlossen');
+  assert.equal(await p.locator('#e-sperr .sperre').first().isVisible(), false, 'Liste ist zugeklappt');
+  await p.click('#e-sperr summary');
+  const namen = () => p.$$eval('#e-sperr .sperre:not([hidden]) b', l => l.map(x => x.textContent));
+  assert.deepEqual(await namen(), ['+49 151 0000111', 'Ärger Versand', 'baumarkt Angebote', 'Fenster Rabatt', 'info@werbung.example', 'Zeitarbeit Nord']);
+  await p.fill('#e-sperr-such', 'fens');
+  assert.deepEqual(await namen(), ['Fenster Rabatt']);
+  await p.fill('#e-sperr-such', '0170 0000');
+  assert.deepEqual(await namen(), ['Fenster Rabatt'], 'Suche nach Nummer findet unabhängig von der Schreibweise');
+  await p.fill('#e-sperr-such', 'baumarkt.example');
+  assert.deepEqual(await namen(), ['baumarkt Angebote'], 'Suche findet auch die Mail-Adresse');
+  await p.fill('#e-sperr-such', 'xyz');
+  assert.deepEqual(await namen(), []);
+  await sichtbar(p, '#e-sperr-leer');
+  await p.fill('#e-sperr-such', 'a');
+  // ungespeicherte Eingabe im Blatt bleibt beim Aufheben erhalten
+  await p.fill('#e-name', 'Noch nicht gespeichert');
+  await p.locator('#e-sperr .sperre', { hasText: 'Ärger Versand' }).locator('[data-a="sperre-weg"]').click();
+  await toast(p, /wieder gespeichert/);
+  await text(p, '5 Absender ausgeschlossen');
+  assert.equal(await p.locator('#e-sperr').getAttribute('open'), '', 'Liste bleibt offen');
+  assert.equal(await p.inputValue('#e-sperr-such'), 'a', 'Suche bleibt stehen');
+  assert.equal(await p.inputValue('#e-name'), 'Noch nicht gespeichert');
+  assert.ok(!(await namen()).includes('Ärger Versand'));
+  const gespeichert = await p.evaluate(async () => (await (await import('/js/db.js')).einstellungen()).gesperrt.map(g => g.name || g.tel || g.email));
+  assert.equal(gespeichert.length, 5); assert.ok(!gespeichert.includes('Ärger Versand'));
+  assert.deepEqual(p.fehler, []);
+  await ctx.close();
+});
+
+test('Baustellentauglich: große Schrift und daumengroße Tasten auf allen Seiten', async () => {
+  const { ctx, p } = await geraet();
+  const groesse = (sel) => p.$eval(sel, el => { const r = el.getBoundingClientRect(); return { h: r.height, w: r.width, f: parseFloat(getComputedStyle(el).fontSize) }; });
+  assert.ok((await groesse('body')).f >= 18, 'Grundschrift mindestens 18 px');
+  assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth && innerWidth === 390), 'Seite passt in die iPhone-Breite');
+  const fuss = await p.$eval('#f-mehr', el => el.getBoundingClientRect().right);
+  assert.ok(fuss <= 390, 'Mehr-Taste liegt ganz im Bild');
+  for (const sel of ['#f-sprechen', '#f-mehr']) assert.ok((await groesse(sel)).h >= 64, sel + ' ist daumengroß');
+  assert.equal(await p.$eval('.sch-txt', el => el.scrollWidth <= el.clientWidth), true, '„Tippen zum Sprechen“ wird nicht abgeschnitten');
+  for (const t of ['projekte', 'kontakte', 'kalender']) {
+    await p.click(`.tab[data-tab="${t}"]`);
+    assert.ok((await groesse(`.tab[data-tab="${t}"]`)).h >= 52);
+    // keine Schrift im Inhalt unter 14 px, nichts ragt seitlich heraus
+    const klein = await p.evaluate(() => [...document.querySelectorAll('#inhalt *')].filter(el => el.childNodes.length && [...el.childNodes].some(n => n.nodeType === 3 && n.textContent.trim()) && el.offsetParent && parseFloat(getComputedStyle(el).fontSize) < 14).map(el => el.className + ':' + el.textContent.slice(0, 20)));
+    assert.deepEqual(klein, [], t + ': Schrift zu klein');
+    assert.ok(await p.evaluate(() => document.querySelector('#inhalt').scrollWidth <= document.querySelector('#inhalt').clientWidth + 1), t + ': kein seitliches Scrollen');
+  }
+  // Speichern bleibt im langen Einstellungsblatt unten erreichbar und ist groß
+  await p.click('#f-mehr'); await p.click('#blatt [data-m="einst"]');
+  const ok = await groesse('#e-ok');
+  assert.ok(ok.h >= 56, 'Speichern ist groß');
+  const imBild = await p.$eval('#e-ok', el => { const r = el.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; });
+  assert.ok(imBild, 'Speichern ist ohne Scrollen sichtbar');
   assert.deepEqual(p.fehler, []);
   await ctx.close();
 });
