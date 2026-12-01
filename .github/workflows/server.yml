@@ -121,7 +121,7 @@ jobs:
           rm -f stimme.out
           curl -s "$URL/api/ki/modelle" -H "Authorization: Bearer $token" > ki.json || true
           echo "KI-Anbieter: $(jq -c '{da, openai: (.openai.fehler // ((.openai.modelle // []) | length)), kimi: (.kimi.fehler // ((.kimi.modelle // []) | length))}' ki.json 2>/dev/null || head -c 300 ki.json)"
-          for m in gpt-6.2-astra gpt-6.2-sol gpt-6-luna kimi-k3 kimi-k2.6; do
+          for m in gpt-6.2-astra gpt-6.2-sol gpt-6-luna gpt-4o-mini kimi-k3 kimi-k3.1-pro; do
             if jq -e --arg m "$m" '[(.openai.modelle // [])[], (.kimi.modelle // [])[]] | index($m) != null' ki.json >/dev/null 2>&1; then echo "Modell $m: vorhanden"; else echo "Modell $m: nicht gelistet (Schlüssel fehlt oder ID anders)"; fi
           done
           rm -f ki.json
