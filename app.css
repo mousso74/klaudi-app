@@ -327,3 +327,11 @@ body.liest .toast{bottom:calc(184px + var(--unten))}
 .aufgabe.ueber small{color:var(--rot);font-weight:600}
 .aufgabe.ueber .punkt.an{background:var(--rot)}
 details.klapp .zeile{margin:0}
+/* 1.14.1: „Heute“ knapp – eine Zeile pro Eintrag, ohne Nachrichtentext */
+.plist.kurz{min-height:56px;padding:6px 2px}
+.plist.kurz .ordner{width:38px;height:38px;flex-basis:38px;border-radius:11px}
+.kurz .txt{display:flex;align-items:baseline;gap:8px;min-width:0}
+.kurz .txt b{flex:0 0 auto;max-width:68%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.kurz .txt small{flex:1 1 0;min-width:0;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;-webkit-line-clamp:unset}
+.zeile.komm.kurz{min-height:52px;padding:4px 0}
+.mehr{display:block;width:100%;min-height:48px;text-align:left;padding:0 2px;color:var(--o-tief);font-weight:700}

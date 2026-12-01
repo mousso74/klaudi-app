@@ -1,7 +1,7 @@
 // Einheitliche Übersicht (1.14): Kontakte „Heute“, Projekte nach Lautstärke, Aufgaben heute fällig
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { kommunikation, projekteHeute, aufgabenHeute, ueberfaellig, partnerSchluessel } from '../js/uebersicht.js';
+import { kommunikation, projekteHeute, aufgabenHeute, ueberfaellig, partnerSchluessel, kuerzen, kommKurz, projektKurz } from '../js/uebersicht.js';
 
 const HEUTE = '2026-12-01';
 const z = (tag, uhr) => new Date(`${tag}T${uhr}:00`).toISOString();
@@ -75,4 +75,16 @@ test('Aufgaben: heute fällig mit Überfälligem zuerst, Rest nach Datum, ohne D
   assert.equal(ueberfaellig(aufgaben[3], HEUTE), true);
   assert.equal(ueberfaellig(aufgaben[2], HEUTE), false);
   assert.equal(ueberfaellig(aufgaben[4], HEUTE), false);
+});
+
+test('Heute knapp: Zusammenfassung statt Text, höchstens 4 Einträge', () => {
+  assert.equal(kommKurz({ proKanal: { wa: 2 }, ein: 1, aus: 1 }), '2 WhatsApp');
+  assert.equal(kommKurz({ proKanal: { mail: 1, wa: 3 }, ein: 0, aus: 4 }), '3 WhatsApp · 1 Mail · von dir');
+  assert.equal(projektKurz({ anzahl: 13, nachrichten: 12, termine: 1, neu: 2 }, 3), '12 Nachrichten · 1 Termin · 2 neu · 3 Aufgaben');
+  assert.equal(projektKurz({ anzahl: 1, nachrichten: 1 }), '1 Nachricht');
+  assert.equal(projektKurz({ anzahl: 1 }), 'heute angelegt');
+  const l = [1, 2, 3, 4, 5, 6];
+  assert.deepEqual(kuerzen(l), { zeigen: [1, 2, 3, 4], weitere: 2 });
+  assert.deepEqual(kuerzen(l, true), { zeigen: l, weitere: 0 });
+  assert.deepEqual(kuerzen([1, 2, 3, 4]), { zeigen: [1, 2, 3, 4], weitere: 0 });
 });
