@@ -33,6 +33,12 @@ App auf jedem Gerät öffnen (bei Bedarf einmal neu laden), Passwort eingeben. F
 
 Passwort oder Schlüssel ändern: Secret in GitHub ändern und den Workflow erneut starten.
 
+## Weitere KI: ChatGPT und Kimi (optional)
+
+Zusätzlich die Secrets `OPENAI_API_KEY` (ChatGPT, `sk-…` von platform.openai.com) und/oder `MOONSHOT_API_KEY` (Kimi, von platform.moonshot.ai) anlegen und den Workflow erneut starten. Fehlt ein Schlüssel, ist der Anbieter in der App ausgegraut. Die Schlüssel liegen nur auf dem Server, die App fragt über `/api/ki`. Der Workflow zeigt am Ende („klaudi-Stimme prüfen“), welche Modelle der Anbieter wirklich anbietet.
+
+In der App: Einstellungen → KI → Modell für alles, darunter „Je Aufgabe ein anderes Modell“ und „KI vergleichen“ (dieselbe Frage an bis zu vier Modelle, nichts wird gespeichert). Verbrauch und Kosten je Modell stehen unter Kosten.
+
 ## WhatsApp direkt (Stufe 2)
 
 Zusätzlich die Secrets `WA_TOKEN`, `WA_PHONE_ID`, `APP_SECRET` und `VERIFY_TOKEN` (frei wählbar) anlegen und den Workflow erneut starten. Bei Meta unter WhatsApp → Konfiguration → Webhook:
@@ -76,6 +82,8 @@ In der App unter ••• → Einstellungen → „Verbindungen“ steht für i
 - Twilio verbinden: Gibt es genau eine Nummer im Twilio-Konto, stellt klaudi deren Anruf-Webhook selbst auf `/twilio/anruf`. Trennen: Anrufer hören „Diese Mailbox ist derzeit nicht aktiv“; die Rufumleitung am iPhone ausschalten.
 
 ## Kosten
+
+**Kostenübersicht in der App** (Einstellungen → Kosten): Der Server schreibt bei jeder Nutzung den Verbrauch in die Tabelle `verbrauch` (je Monat, Dienst und Posten): Claude-Tokens je Modell (Eingang, Ausgang, Cache, Websuchen; nur Anfragen über `/claude/*` und den Stand-Lauf), KugelAudio-Sekunden und -Zeichen, Mailbox-Anrufe und Aufnahmesekunden, abgeschriebene Aufnahmen (Workers AI), WhatsApp-Nachrichten über Unipile und die Cloud API. `GET /api/kosten?monat=JJJJ-MM` liefert diese Zahlen und bei Twilio zusätzlich die echte Abrechnung des Monats (Usage Records). Bewertet wird in der App mit den Preisen aus `js/kosten.js`; Dollarkurs, KugelAudio-Preis und Fixkosten lassen sich in der App anpassen.
 
 Cloudflare Workers und D1 im kostenlosen Plan: 100.000 Anfragen pro Tag, 5 Mio. gelesene und 100.000 geschriebene Zeilen pro Tag, 5 GB Speicher. Für eine Person mit mehreren Geräten reicht das deutlich.
 

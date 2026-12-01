@@ -2,7 +2,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { worker, attrappe, appServer, PASSWORT, ANTHROPIC_KEY, APP_SECRET, VERIFY_TOKEN, signatur, waNachricht, startpaket } from './umgebung.mjs';
+import { worker, attrappe, appServer, PASSWORT, ANTHROPIC_KEY, OPENAI_KEY, APP_SECRET, VERIFY_TOKEN, signatur, waNachricht, startpaket } from './umgebung.mjs';
 
 const require = createRequire(import.meta.url);
 let pw;
@@ -21,7 +21,7 @@ let browser, W, A, APP, APP_LOKAL;
 before(async () => {
   A = await attrappe();
   A.claudeAntwort = () => VORLAGE;
-  W = await worker({ APP_PASSWORT: PASSWORT, ANTHROPIC_API_KEY: ANTHROPIC_KEY, APP_SECRET, VERIFY_TOKEN, WA_TOKEN: 'wa-token', WA_PHONE_ID: '555', ANTHROPIC_URL: A.url, GRAPH_URL: A.url, STT_URL: A.url + '/stt', APP_ORIGIN: 'https://mousso74.github.io' });
+  W = await worker({ APP_PASSWORT: PASSWORT, ANTHROPIC_API_KEY: ANTHROPIC_KEY, APP_SECRET, VERIFY_TOKEN, WA_TOKEN: 'wa-token', WA_PHONE_ID: '555', ANTHROPIC_URL: A.url, GRAPH_URL: A.url, STT_URL: A.url + '/stt', APP_ORIGIN: 'https://mousso74.github.io', OPENAI_API_KEY: OPENAI_KEY, OPENAI_URL: A.url + '/v1' });
   APP = await appServer({ server: W.url });
   APP_LOKAL = await appServer();
   browser = await chromium.launch();
@@ -197,6 +197,29 @@ test('Zwei iPhones: Anmeldung, Startpaket, Sync, Löschen, WhatsApp, Claude übe
   await a.p.click('#verb [data-a="verb-trennen"][data-art="gmail"]');
   await a.p.locator('#verb .verb[data-art="gmail"] [data-a="verb-trennen"]').waitFor({ state: 'detached', timeout: 5000 });
   assert.equal((await fetch(ziel, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"v":2,"nachrichten":[]}' })).status, 410);
+
+  // Kosten: Kurzübersicht in den Einstellungen, Einzelheiten, eigene Preise, Datei
+  await a.p.waitForFunction(() => /Summe/.test(document.querySelector('#kosten-kurz')?.textContent || ''), null, { timeout: 8000 });
+  const kurz = await a.p.textContent('#kosten-kurz');
+  assert.match(kurz, /Claude \(KI\)/); assert.match(kurz, /\d,\d\d\s€/); assert.doesNotMatch(kurz, /Unipile|Twilio|KugelAudio/, 'nicht eingerichtete Dienste fehlen');
+  await a.p.click('#e-kosten');
+  await sichtbar(a.p, '#k-monat');
+  let detail = await a.p.textContent('#blatt-inhalt');
+  assert.match(detail, /Anfragen/); assert.match(detail, /Tokens rein/); assert.match(detail, /Gezählt wird seit/); assert.doesNotMatch(detail, /Fixkosten je Monat(ca\. )?\d/);
+  await a.p.fill('#k-kurs', '1,0'); await a.p.fill('#k-neu-name', 'Domain'); await a.p.fill('#k-neu-eur', '2,5');
+  await a.p.click('#k-ok');
+  await text(a.p, 'Preise gespeichert');
+  await a.p.waitForFunction(() => /Domain/.test(document.querySelector('#blatt-inhalt').textContent), null, { timeout: 5000 });
+  detail = await a.p.textContent('#blatt-inhalt');
+  assert.match(detail, /Fixkosten je Monat\s*2,50\s€/); assert.match(detail, /Kurs 1\./);
+  assert.equal(await a.p.inputValue('#k-kurs'), '1');
+  const [datei] = await Promise.all([a.p.waitForEvent('download', { timeout: 5000 }), a.p.click('#k-datei')]);
+  assert.match(datei.suggestedFilename(), /^klaudi-kosten-\d{4}-\d{2}\.csv$/);
+  const csv = require('node:fs').readFileSync(await datei.path(), 'utf8');
+  assert.match(csv, /Monat;Dienst;Posten;Menge;Euro;Quelle/); assert.match(csv, /"Domain";"Fixkosten";"1 Monat";2,5000/);
+  await a.p.click('#k-standard');
+  await text(a.p, 'Standardpreise gelten wieder');
+  await a.p.waitForFunction(() => !/Domain/.test(document.querySelector('#blatt-inhalt').textContent), null, { timeout: 5000 });
   await a.p.click('#blatt [data-a="zu"]');
 
   // Abmelden auf B → Anmeldung erscheint, Sitzung ist ungültig
@@ -383,6 +406,64 @@ test('WhatsApp von unbekannter Nummer: Name sichtbar, Vorschlag aus Mail-Kontakt
   const e3 = (await liste()).find(e => e.id === 'wa_wamid.neu1');
   assert.equal(e3.kontaktId, theo.id); assert.equal(e3.projektId, 'p_b');
   A.claudeAntwort = () => VORLAGE;
+  assert.deepEqual(a.p.fehler, []);
+  await a.ctx.close();
+});
+
+test('KI wählen: ChatGPT da, Kimi ausgegraut, Einordnen mit ChatGPT, KI vergleichen', async () => {
+  const a = await geraet(APP.url);
+  await anmelden(a.p);
+  await text(a.p, 'Testhaus');
+  await a.p.click('#f-mehr'); await a.p.click('#blatt [data-m="einst"]'); await sichtbar(a.p, '#e-modell');
+  // Live-Liste vom Server ist da: GPT-6.1 Terra (nicht in der festen Liste) erscheint
+  await a.p.waitForFunction(() => [...document.querySelectorAll('#e-modell option')].some(o => o.value === 'gpt-6.1-terra'), null, { timeout: 8000 });
+  const opt = await a.p.evaluate(() => [...document.querySelectorAll('#e-modell option')].map(o => ({ v: o.value, aus: o.disabled, t: o.textContent })));
+  assert.equal(opt.find(o => o.v === 'claude-opus-5-5').aus, false);
+  assert.equal(opt.find(o => o.v === 'claude-haiku-5-5').aus, false);
+  assert.equal(opt.find(o => o.v === 'gpt-6.2-sol').aus, false);
+  assert.equal(opt.find(o => o.v === 'kimi-k3').aus, true); assert.match(opt.find(o => o.v === 'kimi-k3').t, /Schlüssel fehlt/);
+  assert.equal(await a.p.inputValue('#e-modell'), 'claude-opus-5-5', 'Standard bleibt Opus 5.5');
+  assert.match(await a.p.textContent('#e-ki-hinweis'), /MOONSHOT_API_KEY/);
+  // Je Aufgabe: Einordnen mit GPT-6 Luna, Projektstand mit Haiku
+  await a.p.click('.ki-aufgaben summary');
+  await a.p.selectOption('[data-aufgabe="ordnen"]', 'gpt-6-luna');
+  await a.p.selectOption('[data-aufgabe="stand"]', 'claude-haiku-5-5');
+  const breit = await a.p.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  assert.ok(breit <= 0, 'kein horizontales Scrollen: ' + breit);
+  // KI testen: beide gewählten Modelle antworten
+  A.chatAntwort = () => 'ok'; A.claudeAntwort = () => 'ok';
+  await a.p.click('#e-test');
+  await a.p.waitForFunction(() => /Alle gewählten Modelle antworten/.test(document.querySelector('#toast').textContent), null, { timeout: 10000 });
+  await a.p.click('#e-ok');
+  const e = await a.p.evaluate(async () => (await import('/js/db.js')).einstellungen());
+  assert.deepEqual(e.modelle, { ordnen: 'gpt-6-luna', stand: 'claude-haiku-5-5' });
+  // Neue WhatsApp: wird über ChatGPT eingeordnet, nicht über Claude
+  const c0 = A.chat.length, k0 = A.claude.length;
+  A.chatAntwort = b => { assert.equal(b.model, 'gpt-6-luna'); assert.equal(b.response_format.type, 'json_schema'); return { ...VORLAGE, titel: 'Von ChatGPT eingeordnet' }; };
+  const body = waNachricht({ id: 'wamid.gpt1', von: '491701234567', name: 'Erika Elektro', text: 'Kabel liegt, Abnahme kann kommen.' });
+  assert.equal((await fetch(W.url + '/webhook', { method: 'POST', body, headers: { 'x-hub-signature-256': signatur(body) } })).status, 200);
+  await abgleichen(a.p);
+  await text(a.p, 'Von ChatGPT eingeordnet', 10000);
+  assert.ok(A.chat.slice(c0).some(x => x.body.model === 'gpt-6-luna'));
+  assert.equal(A.claude.slice(k0).filter(x => /NEUER EINGANG/.test(JSON.stringify(x.body))).length, 0, 'Claude wurde zum Einordnen nicht gefragt');
+  // KI vergleichen: Opus und GPT antworten nebeneinander, nichts wird gespeichert
+  const vorher = (await a.p.evaluate(async () => (await import('/js/db.js')).db.alle('eingang'))).length;
+  A.claudeAntwort = () => ({ art: 'frage', antwort: 'Antwort von Claude.', quellen: [], projekt_id: '', kontakt_id: '', nachricht: { kontakt_id: '', empfaenger: '', kanal: '', betreff: '', text: '' }, termin: { titel: '', datum: '', uhrzeit: '', dauer_min: 0, notiz: '', kontakt_id: '', erinnerung_min: 0 } });
+  A.chatAntwort = () => ({ art: 'frage', antwort: 'Antwort von ChatGPT.', quellen: [{ eingang_id: 'x', beschreibung: 'WhatsApp von Erika' }], projekt_id: '', kontakt_id: '', nachricht: { kontakt_id: '', empfaenger: '', kanal: '', betreff: '', text: '' }, termin: { titel: '', datum: '', uhrzeit: '', dauer_min: 0, notiz: '', kontakt_id: '', erinnerung_min: 0 } });
+  await a.p.click('#f-mehr'); await a.p.click('#blatt [data-m="einst"]'); await sichtbar(a.p, '#e-vergleich');
+  await a.p.click('#e-vergleich'); await sichtbar(a.p, '#v-los');
+  const gewaehlt = await a.p.evaluate(() => [...document.querySelectorAll('.v-modelle input:checked')].map(x => x.value));
+  assert.ok(gewaehlt.includes('claude-opus-5-5') && gewaehlt.some(m => m.startsWith('gpt-')), 'Vorauswahl: Opus und ein GPT ' + gewaehlt);
+  assert.ok(!(await a.p.evaluate(() => [...document.querySelectorAll('.v-modelle input')].map(x => x.value))).some(m => m.startsWith('kimi')), 'Kimi ohne Schlüssel nicht wählbar');
+  await a.p.click('#v-los');
+  await text(a.p, 'Antwort von ChatGPT.', 10000); await text(a.p, 'Antwort von Claude.');
+  assert.match(await a.p.textContent('#v-ergebnis'), /WhatsApp von Erika/);
+  assert.equal((await a.p.evaluate(async () => (await import('/js/db.js')).db.alle('eingang'))).length, vorher, 'nichts gespeichert');
+  // Kosten zeigen ChatGPT als eigenen Dienst
+  await a.p.click('#blatt .zurueck, #blatt [data-a="zu"]').catch(() => {});
+  A.chatAntwort = null; A.claudeAntwort = () => VORLAGE;
+  const d = await (await fetch(W.url + '/api/kosten', { headers: { Authorization: 'Bearer ' + (await a.p.evaluate(async () => (await import('/js/db.js')).einstellungen().then(e => e.token))) } })).json();
+  assert.ok(d.verbrauch.some(z => z.dienst === 'openai' && z.art === 'gpt-6-luna:ein'));
   assert.deepEqual(a.p.fehler, []);
   await a.ctx.close();
 });

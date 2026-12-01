@@ -2,7 +2,7 @@
 import { db, SAMMLUNGEN } from './db.js';
 
 // Felder der Einstellungen, die nur auf diesem Gerät gelten und nie synchronisiert werden
-export const NUR_LOKAL = ['server', 'token', 'apiKey', 'letzterAbruf', 'letzterSync', 'syncDb', 'syncZeit', 'eingerichtet', 'workerUrl', 'workerToken', 'claudeServer', 'whatsapp', 'geraet', 'nurLokal', 'unipile', 'stimme', 'tempo', 'stimmeServer', 'stimmeServerGesehen', 'stimmeServerFehlt'];
+export const NUR_LOKAL = ['server', 'token', 'apiKey', 'letzterAbruf', 'letzterSync', 'syncDb', 'syncZeit', 'eingerichtet', 'workerUrl', 'workerToken', 'claudeServer', 'whatsapp', 'geraet', 'nurLokal', 'unipile', 'stimme', 'tempo', 'stimmeServer', 'stimmeServerGesehen', 'stimmeServerFehlt', 'ki'];
 const ohneLokal = o => o && Object.fromEntries(Object.entries(o).filter(([k]) => !NUR_LOKAL.includes(k)));
 const PAKET_BYTES = 4 * 1024 * 1024;
 
