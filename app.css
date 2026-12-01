@@ -295,3 +295,25 @@ details.klapp[open] summary::after{transform:rotate(-90deg)}
 @media (min-width:410px){.pf{display:block}}
 /* Projekt- und Kontaktname im Kopf: lieber zwei Zeilen als abgeschnitten */
 .projektkopf .txt b,.kontaktkopf .txt b{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere}
+
+/* Vorlesen von überall: Abspielbalken über dem Sprech-Knopf, langes Drücken */
+.vbalken{position:fixed;left:12px;right:12px;margin:0 auto;max-width:536px;min-height:72px;bottom:calc(98px + var(--unten));z-index:25;display:flex;align-items:center;gap:10px;background:var(--asphalt);color:#fff;border-radius:20px;padding:8px 8px 8px 12px;box-shadow:0 8px 26px rgba(0,0,0,.28);animation:hoch .18s ease-out}
+#blatt:not([hidden]) ~ .vbalken{bottom:calc(12px + var(--unten))}
+.vb-ic{width:42px;height:42px;flex:0 0 42px;border-radius:50%;background:var(--o);color:var(--asphalt);display:flex;align-items:center;justify-content:center}
+.vb-ic svg{width:22px;height:22px}
+.vbalken.laedt .vb-ic{animation:laedt 1s ease-in-out infinite}
+.vbalken.scharf .vb-ic{animation:puls 1s ease-out infinite}
+.vb-txt{flex:1;min-width:0;display:flex;flex-direction:column}
+.vb-txt b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:.95em}
+.vb-txt small{color:#c9cbd0;font-size:.82em}
+.vb-knopf{width:56px;height:56px;flex:0 0 56px;border-radius:50%;background:#33363b;color:#fff;display:flex;align-items:center;justify-content:center}
+.vb-knopf svg{width:24px;height:24px}
+.vb-knopf.stopp{background:var(--o);color:var(--asphalt)}
+.vb-knopf:disabled{opacity:.45}
+body.liest .inhalt{padding-bottom:96px}
+body.liest .blatt-huelle{padding-bottom:calc(98px + var(--unten))}
+body.liest .knoepfe.fest{bottom:84px}
+body.liest .toast{bottom:calc(184px + var(--unten))}
+/* Gedrückt halten: kein Textmarkieren und kein iOS-Menü auf Zeilen und Karten; sichtbar „scharf“ */
+#inhalt button,#blatt button,.karte,.entwurf,.antwort,.v,.kz,.projektkopf,.gesagt{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+.lang-an{outline:3px solid var(--o);outline-offset:2px;border-radius:14px;background-color:var(--pf)!important}

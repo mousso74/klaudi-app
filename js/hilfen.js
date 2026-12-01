@@ -136,10 +136,12 @@ export function spracheStarten({ beiText, beiEnde, beiFehler }) {
 
 // Vorlesen (Sprachausgabe des Geräts, deutsch). Gibt false zurück, wenn nicht verfügbar.
 let sprecher = null;
-// Vorlese-Zustand für die Anzeige: 'laedt' (Server-Stimme wird geholt), 'spielt', 'aus'
-let statusMelder = null;
-export const vorleseStatus = cb => { statusMelder = cb; };
-const melde = z => { try { statusMelder?.(z); } catch {} };
+// Vorlese-Zustand für die Anzeige: 'laedt' (Server-Stimme wird geholt), 'spielt', 'pause', 'aus'. Mehrere Melder (Taste, Abspielbalken)
+const statusMelder = new Set();
+let zustand = 'aus';
+export const vorleseStatus = cb => { statusMelder.add(cb); };
+export const vorleseZustand = () => zustand;
+const melde = z => { zustand = z; for (const cb of statusMelder) { try { cb(z); } catch {} } };
 // Deutsche Stimmen des Geräts, beste zuerst (Premium/Erweitert klingen deutlich natürlicher als die Standardstimme)
 const BEKANNT = /anna|helena|petra|markus|yannick|viktor|marlene|katja|conrad|vicki/i;
 // Qualität aus Name UND Kennung: auf dem iPhone heißen alle Varianten nur „Anna“, die Stufe steht in voiceURI
@@ -228,3 +230,16 @@ export function vorlesenServer(text, { holen, beiEnde, rueckfall, schluessel = '
   return true;
 }
 export const liestVor = () => !!sprecher;
+// Pause und Weiter (Abspielbalken): Server-Stimme über das Audio-Element, sonst die Sprachausgabe des Geräts
+export function vorlesenPause() {
+  if (!sprecher || zustand !== 'spielt') return false;
+  if (sprecher.server) { try { audioEl?.pause(); } catch {} } else if ('speechSynthesis' in window) speechSynthesis.pause();
+  melde('pause');
+  return true;
+}
+export function vorlesenWeiter() {
+  if (!sprecher || zustand !== 'pause') return false;
+  if (sprecher.server) audioEl?.play()?.catch?.(() => {}); else if ('speechSynthesis' in window) speechSynthesis.resume();
+  melde('spielt');
+  return true;
+}

@@ -126,7 +126,7 @@ export function e164(tel) {
 }
 export const gleicheNummer = (a, b) => !!a && !!b && e164(a) === e164(b);
 
-const norm = s => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/ß/g, 'ss').replace(/str\.?(?=[\s\d]|$)/g, 'strasse').replace(/[^a-z0-9+@]+/g, ' ').trim();
+export const norm = s => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/ß/g, 'ss').replace(/str\.?(?=[\s\d]|$)/g, 'strasse').replace(/[^a-z0-9+@]+/g, ' ').trim();
 
 // ---------- Kontakte: mehrere Nummern und Adressen, Sammeladressen, Doppelte ----------
 const einmalig = l => [...new Set(l.filter(Boolean))];

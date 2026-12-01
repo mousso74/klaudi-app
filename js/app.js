@@ -3,13 +3,14 @@ import { ordnen, ueberarbeiten, sprechen, schluesselTesten, vergleichen, fehlerT
 import { MODELLE, ANBIETER, AUFGABEN, anbieterVon, modellName } from './anbieter.js';
 import { regelZuordnung, ausgehendZuordnung, zone, treffer, e164, kollisionen, kontaktVorschlaege, gleicheNummer, nummernVon, adressenVon, hatNummer, hatAdresse, doppelteFinden, zielVonPaar, kontakteVereinen, kurznamen, kurznamenVorschlag, beteiligteEinmalig, kontaktDatenImText } from './rechnen.js';
 import { standVeraltet, zaehltFuerStand, STAND_THEMEN } from './stand.js';
-import { esc, KANAELE, ROLLEN, kuerzel, zeitKurz, isoTag, langDatum, wt, terminStart, sendeLink, bildVerkleinern, ics, dateiTeilenOderLaden, spracheStarten, vorlesen as vorlesenRoh, vorlesenServer, vorlesenStopp, liestVor, vorleseStatus, deutscheStimmen, stimmenLaden, stimmQualitaet, stimmName } from './hilfen.js';
+import { esc, KANAELE, ROLLEN, kuerzel, zeitKurz, isoTag, langDatum, wt, terminStart, sendeLink, bildVerkleinern, ics, dateiTeilenOderLaden, spracheStarten, vorlesen as vorlesenRoh, vorlesenServer, vorlesenStopp, vorlesenPause, vorlesenWeiter, vorleseZustand, audioEntsperren, liestVor, vorleseStatus, deutscheStimmen, stimmenLaden, stimmQualitaet, stimmName } from './hilfen.js';
 import { demoDaten } from './demo.js';
+import { nachrichtText, standText, aufgabeText, aufgabenText, terminText, termineText, lesenBefehl, lesenAusAuswahl } from './vorlesen.js';
 import { vormerken, allesVormerken, anmelden, abgleichen, nehmen, lokalBehalten } from './sync.js';
 import { SERVER } from './config.js';
 import { kostenRechnen, kostenCsv, kostenEinstellungen, euro, STANDARD as KOSTEN_STANDARD, PREISE_STAND } from './kosten.js';
 
-const APP_VERSION = '1.12.1';
+const APP_VERSION = '1.13.0';
 const $ = s => document.querySelector(s);
 // Vorlesen mit der in den Einstellungen gewählten Stimme und dem Tempo dieses Geräts
 // Vorlesen: Server-Stimme (KugelAudio „Tanja“), wenn eingerichtet und gewählt; sonst oder bei Fehler die Stimme des Geräts
@@ -22,7 +23,9 @@ async function stimmeHolen(text, tempo) {
   if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.fehler || 'Server-Stimme nicht erreichbar'); }
   return r.blob();
 }
+let leseTitel = 'Vorlesen'; // was gerade gelesen wird (Abspielbalken)
 function vorlesen(text, opt = {}) {
+  leseTitel = opt.titel || 'Vorlesen';
   const st = opt.stimme ?? S.einst.stimme ?? '', tempo = Number(opt.tempo ?? S.einst.tempo) || 1, beiEnde = opt.beiEnde;
   const geraet = () => vorlesenRoh(text, { stimme: st === SERVER_STIMME ? '' : st, tempo, beiEnde });
   if (!serverStimmeAn(st)) return geraet();
@@ -51,12 +54,112 @@ function vorlesenTaste(b, text, opt = {}) {
   if (!vorlesen(text, opt)) { vorleseKnopf = null; knopfZustand(b, 'aus'); toast('Vorlesen geht auf diesem Gerät nicht.'); }
 }
 const laut = (id, titel = 'Vorlesen') => `<button class="laut" data-a="vorlesen" data-id="${id}" aria-label="${titel}" title="${titel}">${ic('i-laut')}</button>`;
-function vorleseText(e) {
-  const v = e.vorlage, name = kontakt(e.kontaktId)?.name || e.von || (e.kanal === 'memo' ? 'Deine Notiz' : 'Unbekannt');
-  const inhalt = v?.zusammenfassung && (e.text || '').length > 300 ? v.zusammenfassung : (e.text || v?.zusammenfassung || '');
-  const entwurf = (v?.entwuerfe || []).find(x => !x.gesendet);
-  return `${KANAELE[e.kanal]?.name || 'Nachricht'} von ${name}. ${inhalt.replace(/^\[(Sprachnachricht|Mailbox)\]\s*/, '')}${entwurf ? ` Vorschlag für die Antwort an ${entwurf.empfaenger}: ${entwurf.text}` : ''}`;
+const nachrichtTitel = e => e.richtung === 'aus' ? 'Du an ' + (kontakt(e.kontaktId)?.name || e.von || '') : e.kanal === 'memo' ? 'Deine Sprachnotiz' : `${KANAELE[e.kanal]?.name || 'Nachricht'} von ${kontakt(e.kontaktId)?.name || e.von || 'Unbekannt'}`;
+
+// ---------- Vorlesen von überall: Abspielbalken, langes Drücken, Sprachbefehl „Lies … vor“ ----------
+function vorlesenAlles({ titel, text }) {
+  vorlesenStopp();
+  if (vorleseKnopf) { knopfZustand(vorleseKnopf, 'aus'); vorleseKnopf = null; }
+  if (!vorlesen(text, { titel })) toast('Vorlesen geht auf diesem Gerät nicht.');
 }
+// Abspielbalken unten: zeigt, was gelesen wird, mit Pause/Weiter und Stopp; beim Gedrückthalten „Loslassen zum Vorlesen“
+let langArm = null;
+function balkenZeichnen() {
+  const z = vorleseZustand(), an = z !== 'aus' || !!langArm, b = $('#vbalken');
+  b.hidden = !an; document.body.classList.toggle('liest', an);
+  if (!an) return;
+  $('#vb-titel').textContent = langArm ? langArm.titel : leseTitel;
+  $('#vb-zustand').textContent = langArm ? 'Loslassen zum Vorlesen' : { laedt: 'Lädt …', spielt: 'Liest vor', pause: 'Pausiert' }[z] || '';
+  b.classList.toggle('laedt', z === 'laedt' && !langArm);
+  b.classList.toggle('scharf', !!langArm);
+  const pb = $('#vb-pause');
+  pb.hidden = $('#vb-stopp').hidden = !!langArm;
+  pb.disabled = z === 'laedt';
+  pb.innerHTML = ic(z === 'pause' ? 'i-play' : 'i-pause');
+  pb.setAttribute('aria-label', z === 'pause' ? 'Weiter' : 'Pause');
+}
+vorleseStatus(balkenZeichnen);
+$('#vb-pause').onclick = () => { if (vorleseZustand() === 'pause') vorlesenWeiter(); else vorlesenPause(); };
+$('#vb-stopp').onclick = () => vorlesenStopp();
+
+// Langes Drücken auf Nachricht, Stand, Aufgabe, Termin, Projekt, Kontakt oder Text liest den Inhalt vor.
+// Gelesen wird beim Loslassen: iOS spielt Ton nur nach einer Berührung ab, nicht aus einem Zeitgeber heraus.
+const LANG_MS = 550;
+const LANG_ZIELE = '[data-a="eingang"],[data-a="aufgabe"],[data-a="termin"],[data-a="stand-punkt"],[data-a="projekt"],[data-a="projekt-aufgaben"],[data-a="kontakt"],[data-a="tag"],.projektkopf,.karte,.v,.kz,.entwurf,.antwort,.gesagt';
+const LANG_NIE = 'input,textarea,select,label.feld,.fuss,.kopf,.tabs,#vbalken,.suche';
+function langDruckInhalt(el) {
+  const d = daten(), a = el.dataset.a, id = el.dataset.id;
+  const heute = isoTag(new Date());
+  const projektLesen = p => {
+    if (!p) return null;
+    if (p.stand?.punkte?.length) return { titel: 'Stand ' + p.name, text: standText(p) };
+    const letzte = S.eingang.filter(e => e.projektId === p.id).sort((x, y) => y.zeit.localeCompare(x.zeit))[0];
+    return { titel: p.name, text: letzte ? `${p.name}. Noch kein Stand. Zuletzt: ${nachrichtText(letzte, d, { entwurf: false })}` : `${p.name}. Noch kein Stand und noch keine Nachrichten.` };
+  };
+  if (a === 'eingang') { const e = S.eingang.find(x => x.id === id); return e && { titel: nachrichtTitel(e), text: nachrichtText(e, d) }; }
+  if (a === 'aufgabe') { const x = S.aufgaben.find(y => y.id === id); return x && { titel: 'Aufgabe', text: aufgabeText(x, d) }; }
+  if (a === 'termin') { const t = S.termine.find(y => y.id === id); return t && { titel: 'Termin ' + t.titel, text: terminText(t, d) }; }
+  if (a === 'stand-punkt' || el.matches('.karte.stand')) { const p = projekt(id || S.ansicht?.id); return p && { titel: 'Stand ' + p.name, text: standText(p) }; }
+  if (a === 'projekt') return projektLesen(projekt(id));
+  if (el.matches('.projektkopf')) return projektLesen(projekt(S.ansicht?.id));
+  if (a === 'projekt-aufgaben') {
+    const p = projekt(id); if (!p) return null;
+    const auf = S.aufgaben.filter(x => x.projektId === id && !x.erledigt).sort((x, y) => (x.faellig || '9').localeCompare(y.faellig || '9'));
+    const tm = S.termine.filter(t => t.projektId === id && t.datum >= heute).sort((x, y) => (x.datum + x.uhrzeit).localeCompare(y.datum + y.uhrzeit)).slice(0, 5);
+    return { titel: 'Aufgaben und Termine ' + p.name, text: aufgabenText(auf, { projekt: p, d }) + ' ' + termineText(tm, d, { wo: ' in ' + p.name, projektId: id }) };
+  }
+  if (a === 'kontakt') {
+    const k = kontakt(id); if (!k) return null;
+    const letzte = S.eingang.filter(e => e.kontaktId === id).sort((x, y) => y.zeit.localeCompare(x.zeit))[0];
+    return { titel: k.name, text: letzte ? nachrichtText(letzte, d) : `Von ${k.name} gibt es noch keine Nachricht.` };
+  }
+  if (a === 'tag') {
+    const tag = el.dataset.d, liste = S.termine.filter(t => t.datum === tag).sort((x, y) => (x.uhrzeit || '').localeCompare(y.uhrzeit || ''));
+    return { titel: 'Termine', text: termineText(liste, d, { wo: liste.length ? '' : ' am ' + langDatum(new Date(tag + 'T12:00:00')) }) };
+  }
+  // sonst: der sichtbare Text (Antwort, Entwurf, Vermerk, Karte)
+  const t = (el.innerText || '').replace(/\s+/g, ' ').trim();
+  return t ? { titel: 'Vorlesen', text: t } : null;
+}
+let lang = null, klickSperreBis = 0;
+function langAbbrechen() {
+  if (!lang) return;
+  clearTimeout(lang.timer); lang.el.classList.remove('lang-an');
+  lang = null;
+  if (langArm) { langArm = null; balkenZeichnen(); }
+}
+document.addEventListener('pointerdown', ev => {
+  langAbbrechen();
+  if (ev.button > 0 || ev.isPrimary === false || ev.target.closest?.(LANG_NIE)) return;
+  const el = ev.target.closest?.(LANG_ZIELE);
+  if (!el || !el.closest('#inhalt, #blatt')) return;
+  const l = lang = { el, x: ev.clientX, y: ev.clientY };
+  l.timer = setTimeout(() => {
+    if (lang !== l) return;
+    const inh = langDruckInhalt(el);
+    if (!inh?.text) { lang = null; return; }
+    l.inhalt = inh; l.scharf = true;
+    el.classList.remove('gedrueckt'); el.classList.add('lang-an');
+    langArm = { titel: inh.titel }; balkenZeichnen();
+    try { navigator.vibrate?.(15); } catch {}
+  }, LANG_MS);
+}, { passive: true });
+document.addEventListener('pointermove', ev => { if (lang && !lang.scharf && Math.hypot(ev.clientX - lang.x, ev.clientY - lang.y) > 10) langAbbrechen(); }, { passive: true });
+document.addEventListener('scroll', () => { if (lang && !lang.scharf) langAbbrechen(); }, { passive: true, capture: true });
+const langLos = ev => {
+  if (!lang) return;
+  if (!lang.scharf) return langAbbrechen();
+  const { inhalt: inh } = lang;
+  langAbbrechen();
+  klickSperreBis = Date.now() + 800; // das Loslassen ist kein Antippen: Klick danach nicht ausführen
+  if (ev.type === 'touchend' && ev.cancelable) ev.preventDefault();
+  vorlesenAlles(inh);
+};
+document.addEventListener('pointerup', langLos);
+document.addEventListener('pointercancel', langLos);
+document.addEventListener('touchend', langLos, { passive: false });
+document.addEventListener('click', ev => { if (Date.now() < klickSperreBis) { ev.preventDefault(); ev.stopImmediatePropagation(); klickSperreBis = 0; } }, true);
+document.addEventListener('contextmenu', ev => { if (lang || Date.now() < klickSperreBis) ev.preventDefault(); });
 
 // Datenbank blockiert (klaudi in einem anderen Tab/Fenster noch offen): deutlicher Hinweis statt stillem Hängen
 addEventListener('klaudi-db', ev => {
@@ -901,7 +1004,7 @@ function sprechModus({ start = '' } = {}) {
   blatt(`<div class="zuhoeren">
     <p class="zh-kopf">${ic('i-mic')}Ich höre zu</p>
     ${gp ? `<p class="zh-gilt" id="zh-gilt">${ic('i-ordner')}<span>Gilt für: <b>${esc(gp.name)}</b></span><button id="zh-gilt-weg" aria-label="Projekt nicht setzen">${ic('i-x')}</button></p>` : ''}
-    <p class="zh-hinweis">Frag etwas („Was hat Berger zur Tür gesagt?“), halte etwas fest oder sag, wem klaudi schreiben oder was es eintragen soll.</p>
+    <p class="zh-hinweis">Frag etwas („Was hat Berger zur Tür gesagt?“), lass dir etwas vorlesen („Lies mir den Stand vor“), halte etwas fest oder sag, wem klaudi schreiben oder was es eintragen soll.</p>
     <textarea id="zh-text" placeholder="Sprechen oder tippen">${esc(start)}</textarea>
     <p id="zh-info" class="zh-hinweis" hidden></p>
     <div class="knoepfe"><button class="knopf" data-a="zu">Abbrechen</button><button class="knopf ja" id="zh-fertig">Fertig</button></div></div>`,
@@ -914,6 +1017,11 @@ function sprechModus({ start = '' } = {}) {
   $('#zh-fertig').onclick = async () => {
     erkennung?.stop(); erkennung = null;
     const gesagt = feld.value.trim(); if (!gesagt) return blattZu();
+    // „Lies mir den Bautenstand M93 vor“: sofort aus den eigenen Daten, ohne Claude; nur Unklares geht an Claude
+    const befehl = lesenBefehl(gesagt, daten(), { gesetzt });
+    if (befehl && !befehl.unklar) { blattZu(); return vorlesenAlles(befehl); }
+    if (befehl && !kiBereit()) { blattZu(); return toast('Nicht gefunden. Sag z.B. „Lies mir den Stand von ' + (S.projekte[0]?.name || 'Projekt') + ' vor“.', 5000); }
+    if (serverStimmeAn(S.einst.stimme ?? '')) audioEntsperren(); // die Antwort kommt später: Ton jetzt beim Tippen freischalten
     if (!kiBereit()) {
       blattZu();
       const e = { id: neueId('e'), richtung: 'ein', kanal: 'memo', von: '', kontaktId: '', projektId: gesetzt, text: gesagt, fotos: [], zeit: new Date().toISOString(), status: 'neu' };
@@ -928,6 +1036,11 @@ function sprechModus({ start = '' } = {}) {
 function sprechErgebnis(gesagt, r, gesetzt = '') {
   const oben = `<p class="gesagt">„${esc(gesagt)}“</p>`;
   if (!projekt(r.projekt_id) && projekt(gesetzt)) r.projekt_id = gesetzt;
+  if (r.art === 'vorlesen') {
+    const x = lesenAusAuswahl({ ...r.vorlesen, projekt_id: r.vorlesen?.projekt_id || r.projekt_id }, daten());
+    if (x) { blattZu(); return vorlesenAlles(x); }
+    r.art = 'frage'; // nichts Passendes gefunden: Claudes Antwort zeigen und vorlesen
+  }
   if (r.art === 'ablage') {
     blattZu();
     const e = { id: neueId('e'), richtung: 'ein', kanal: 'memo', von: '', kontaktId: kontakt(r.kontakt_id) ? r.kontakt_id : '', projektId: projekt(r.projekt_id) ? r.projekt_id : '', text: gesagt, fotos: [], zeit: new Date().toISOString(), status: 'neu' };
@@ -941,9 +1054,9 @@ function sprechErgebnis(gesagt, r, gesetzt = '') {
       <div class="knoepfe"><button class="knopf" id="r-vorlesen">${ic('i-laut')}Vorlesen</button><button class="knopf ja" id="r-weiter">${ic('i-mic')}Weiter fragen</button></div>
       ${q.length ? `<h3>Quelle</h3>` + q.map(x => { const e = S.eingang.find(y => y.id === x.eingang_id); return `<button class="zeile" data-a="eingang" data-id="${e.id}">${avatar(kontakt(e.kontaktId)?.name || e.von || 'Notiz', e.kanal)}<span class="txt"><b>${esc(x.beschreibung)}</b><small>${esc([projekt(e.projektId)?.name, zeitKurz(e.zeit)].filter(Boolean).join(' · '))}</small></span></button>`; }).join('') : `<p class="hinweis">Ohne Quelle: Das steht so nicht in deinen Nachrichten.</p>`}`,
       { beiSchliessen: vorlesenStopp });
-    $('#r-vorlesen').onclick = ev => vorlesenTaste(ev.currentTarget, r.antwort);
+    $('#r-vorlesen').onclick = ev => vorlesenTaste(ev.currentTarget, r.antwort, { titel: 'Antwort' });
     $('#r-weiter').onclick = () => sprechModus();
-    if (S.einst.vorlesenAuto !== false) vorlesen(r.antwort);
+    if (S.einst.vorlesenAuto !== false) vorlesen(r.antwort, { titel: 'Antwort' });
     return;
   }
   if (r.art === 'nachricht') {
@@ -1338,7 +1451,7 @@ function einstellungenBlatt() {
   if (verbunden()) kostenKurzLaden();
   $('#e-sperr-such') && ($('#e-sperr-such').oninput = sperrFiltern);
   $('#e-kosten') && ($('#e-kosten').onclick = () => kostenBlatt());
-  $('#e-probe').onclick = ev => vorlesenTaste(ev.currentTarget, 'Guten Morgen. Erika Elektro schreibt: Das Kabel im Erdgeschoss liegt, die Abnahme kann am Freitag um acht Uhr kommen.', { stimme: $('#e-stimme').value, tempo: $('#e-tempo').value });
+  $('#e-probe').onclick = ev => vorlesenTaste(ev.currentTarget, 'Guten Morgen. Erika Elektro schreibt: Das Kabel im Erdgeschoss liegt, die Abnahme kann am Freitag um acht Uhr kommen.', { stimme: $('#e-stimme').value, tempo: $('#e-tempo').value, titel: 'Stimmprobe' });
   const abendLesen = () => { const an = $('#e-abend').checked, uhrzeit = $('#e-abend-zeit').value || '18:30', a = S.einst.abendfrage || {}; return { an, uhrzeit, seit: an && a.an && a.seit ? a.seit : isoTag(new Date()) }; };
   $('#e-ok').onclick = async () => { await einstSpeichern(lies()); toast('Gespeichert.'); blattZu(); render(); };
   $('#e-sync') && ($('#e-sync').onclick = () => { blattZu(); synchronisieren(true); });
@@ -1756,7 +1869,7 @@ document.addEventListener('click', async ev => {
     case 'vorlesen': {
       ev.stopPropagation();
       const e = S.eingang.find(x => x.id === id); if (!e) break;
-      vorlesenTaste(b, vorleseText(e)); break;
+      vorlesenTaste(b, nachrichtText(e, daten()), { titel: nachrichtTitel(e) }); break;
     }
     case 'rf-wahl': { const e = S.eingang.find(x => x.id === id); blattZu(); await rueckfrageAntwort(e, b.dataset.p); break; }
     case 'rf-keine': { const e = S.eingang.find(x => x.id === id); e.status = 'nichtzugeordnet'; await speichern('eingang', e); blattZu(); render(); break; }
