@@ -5,13 +5,14 @@ import { regelZuordnung, ausgehendZuordnung, zone, treffer, e164, kollisionen, k
 import { standVeraltet, zaehltFuerStand, STAND_THEMEN } from './stand.js';
 import { esc, KANAELE, ROLLEN, kuerzel, zeitKurz, isoTag, langDatum, wt, terminStart, sendeLink, bildVerkleinern, ics, dateiTeilenOderLaden, spracheStarten, vorlesen as vorlesenRoh, vorlesenServer, vorlesenStopp, vorlesenPause, vorlesenWeiter, vorleseZustand, audioEntsperren, liestVor, vorleseStatus, deutscheStimmen, stimmenLaden, stimmQualitaet, stimmName } from './hilfen.js';
 import { demoDaten } from './demo.js';
+import { nachrichtTeilen, beiwerkTitel } from './nachricht.js';
 import { kommunikation, projekteHeute, aufgabenHeute, ueberfaellig, terminVorbei, kuerzen, kommKurz, projektKurz } from './uebersicht.js';
 import { nachrichtText, standText, aufgabeText, aufgabenText, terminText, termineText, lesenBefehl, lesenAusAuswahl } from './vorlesen.js';
 import { vormerken, allesVormerken, anmelden, abgleichen, nehmen, lokalBehalten } from './sync.js';
 import { SERVER } from './config.js';
 import { kostenRechnen, kostenCsv, kostenEinstellungen, euro, STANDARD as KOSTEN_STANDARD, PREISE_STAND } from './kosten.js';
 
-const APP_VERSION = '1.14.2';
+const APP_VERSION = '1.15.0';
 const $ = s => document.querySelector(s);
 // Vorlesen mit der in den Einstellungen gewählten Stimme und dem Tempo dieses Geräts
 // Vorlesen: Server-Stimme (KugelAudio „Tanja“), wenn eingerichtet und gewählt; sonst oder bei Fehler die Stimme des Geräts
@@ -729,6 +730,19 @@ async function kontaktDatumSpeichern(e, art, wert) {
   return { name: n.name, erledigt: erledigt.length + weg };
 }
 
+// Nachrichtentext: höchstens etwa eine halbe Bildschirmhöhe, Rest per Tipp. Signatur, Verlauf und Fehlerdetails eingeklappt darunter.
+function nachrichtBlock(e) {
+  const { kern, rest, was } = nachrichtTeilen(e);
+  return `<div class="nachricht"><div class="entwurf n-kern gekappt">${esc(kern)}</div><button class="n-mehr" data-a="n-mehr" hidden>Ganze Nachricht zeigen</button>
+    ${rest ? `<details class="n-rest"><summary>${esc(beiwerkTitel(was))} ausgeblendet · zeigen</summary><div class="entwurf">${esc(rest)}</div></details>` : ''}</div>`;
+}
+// Nach dem Zeichnen: Knopf nur, wenn der Text wirklich abgeschnitten ist
+function nachrichtKappen() {
+  const k = $('#blatt .n-kern.gekappt'); if (!k) return;
+  if (k.scrollHeight <= k.clientHeight + 4) { k.classList.remove('gekappt'); return; }
+  k.nextElementSibling.hidden = false;
+}
+
 function zeigeEingang(id) {
   const e = S.eingang.find(x => x.id === id); if (!e) return;
   const v = e.vorlage;
@@ -737,7 +751,7 @@ function zeigeEingang(id) {
   const nr = !kontakt(e.kontaktId) && e.tel && e164(e.tel) !== e164(name) ? ' · ' + e.tel : '';
   h += `<div class="zeile">${avatar(name, e.kanal)}<span class="txt"><b>${esc(e.richtung === 'aus' ? 'Du an ' + name : name)}</b><small>${esc(KANAELE[e.kanal]?.name + nr)} · ${new Date(e.zeit).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' })}</small></span></div>`;
   if (e.status === 'erledigt' && e.richtung !== 'aus') h += `<p class="erledigt">${ic('i-haken')}Schon erledigt${e.erledigt ? ' ' + zeitKurz(e.erledigt) : ''}</p>`;
-  if (e.text) h += `<div class="entwurf">${esc(e.text)}</div><div class="knoepfe"><button class="knopf klein" data-a="vorlesen" data-id="${e.id}">${ic('i-laut')}Vorlesen</button></div>`;
+  if (e.text) h += nachrichtBlock(e) + `<div class="knoepfe"><button class="knopf klein" data-a="vorlesen" data-id="${e.id}">${ic('i-laut')}Vorlesen</button></div>`;
   if (e.fotos?.length) h += `<div class="fotos" style="margin-top:8px">${e.fotos.map(f => `<img src="${f}" alt="">`).join('')}</div>`;
   if (e.status === 'abgelegt' && !e.gelesen) setTimeout(() => gelesenMarkieren([e]), 800);
 
@@ -750,6 +764,7 @@ function zeigeEingang(id) {
       <div class="knoepfe" style="margin-top:16px"><button class="knopf dunkel" data-a="erledigen" data-id="${e.id}">Fertig</button></div>
       <div class="knoepfe"><button class="knopf klein" data-a="eingang-loeschen" data-id="${e.id}" style="color:var(--o-tief)">Löschen</button></div>`;
     blatt(h);
+    nachrichtKappen();
     $('#blatt').dataset.eingang = e.id;
     absenderZeichnen(e);
     $('#z-projekt').onchange = () => { $('#z-np').hidden = $('#z-projekt').value !== '__frei'; if (!$('#z-np').hidden) $('#z-np-name').focus(); };
@@ -757,11 +772,11 @@ function zeigeEingang(id) {
   }
 
   if (S.laeuft.has(e.id)) {
-    h += `<div class="denkt"><i></i>klaudi ordnet zu …</div>`;
+    h += `<div class="denkt"><i></i>klaudi wertet aus …</div>`;
   } else if (!v) {
-    h += `<div class="hinweis ${kiBereit() ? '' : 'warn'}">${kiBereit() ? 'Noch nicht eingeordnet.' : 'Ohne Anmeldung am Server kann klaudi nicht vorlegen. Du kannst trotzdem selbst zuordnen.'}</div>`;
+    h += `<div class="hinweis ${kiBereit() ? '' : 'warn'}">${kiBereit() ? 'Noch nicht ausgewertet. Dabei liest klaudi die Nachricht und legt dir Absender, Projekt, Antwort, Termine und Aufgaben vor.' : 'Ohne Anmeldung am Server kann klaudi nicht vorlegen. Du kannst trotzdem selbst zuordnen.'}</div>`;
     if (e.fehler) h += `<div class="hinweis warn">${esc(e.fehler)}</div>`;
-    h += `<div class="knoepfe"><button class="knopf ja" data-a="neu-ordnen" data-id="${e.id}" ${kiBereit() ? '' : 'disabled'}>klaudi ordnen lassen</button></div>`;
+    h += `<div class="knoepfe"><button class="knopf ja" data-a="neu-ordnen" data-id="${e.id}" ${kiBereit() ? '' : 'disabled'}>Von klaudi auswerten lassen</button></div>`;
   } else {
     h += `<h3>Was klaudi verstanden hat</h3><div class="karte"><b>${esc(v.zusammenfassung)}</b>`;
     for (const x of v.vermerke || []) h += `<div class="kz"><span>${esc(x.art)}</span><b>${esc(x.text)}</b></div>`;
@@ -819,8 +834,9 @@ function zeigeEingang(id) {
   // Ein Hauptknopf. Ist die Nachricht schon abgelegt, heißt er „Fertig“ und speichert nur geänderte Zuordnung.
   h += `<div class="knoepfe" style="margin-top:16px">
     <button class="knopf dunkel" data-a="erledigen" data-id="${e.id}">${['erledigt', 'abgelegt'].includes(e.status) ? 'Fertig' : 'Übernehmen & erledigt'}</button></div>
-    <div class="knoepfe">${v ? `<button class="knopf klein" data-a="neu-ordnen" data-id="${e.id}" ${kiBereit() ? '' : 'disabled'}>klaudi neu einordnen lassen</button>` : ''}<button class="knopf klein" data-a="eingang-loeschen" data-id="${e.id}" style="color:var(--o-tief)">Löschen</button></div>`;
+    <div class="knoepfe">${v ? `<button class="knopf klein" data-a="neu-ordnen" data-id="${e.id}" ${kiBereit() ? '' : 'disabled'}>Neu auswerten lassen</button>` : ''}<button class="knopf klein" data-a="eingang-loeschen" data-id="${e.id}" style="color:var(--o-tief)">Löschen</button></div>`;
   blatt(h);
+  nachrichtKappen();
   $('#blatt').dataset.eingang = e.id;
   absenderZeichnen(e);
   $('#z-projekt').onchange = () => { $('#z-np').hidden = $('#z-projekt').value !== '__frei'; if (!$('#z-np').hidden) $('#z-np-name').focus(); };
@@ -1187,7 +1203,7 @@ function erfassen({ kanal = 'memo', text = '', von = '', sofortSprechen = false,
     <label class="feld"><span id="f-text-label">Text</span><textarea id="f-text" placeholder="Nachricht einfügen oder diktieren">${esc(text)}</textarea></label>
     <label class="knopf" style="width:100%">${ic('i-foto')}Fotos hinzufügen<input id="f-fotos" type="file" accept="image/*" multiple hidden></label>
     <div class="vorschau" id="f-vorschau"></div>
-    <div class="knoepfe"><button class="knopf ja" data-a="f-speichern">${kiBereit() ? 'klaudi ordnen lassen' : 'Speichern'}</button></div>`;
+    <div class="knoepfe"><button class="knopf ja" data-a="f-speichern">${kiBereit() ? 'Speichern & auswerten lassen' : 'Speichern'}</button></div>`;
   blatt(h, { beiSchliessen: () => { erkennung?.stop(); erkennung = null; } });
   const setKanal = k => {
     kanal = k;
@@ -1930,6 +1946,7 @@ document.addEventListener('click', async ev => {
   switch (a) {
     case 'zu': blattZu(); break;
     case 'eingang': zeigeEingang(id); break;
+    case 'n-mehr': { const k = b.previousElementSibling, auf = k.classList.toggle('gekappt'); b.textContent = auf ? 'Ganze Nachricht zeigen' : 'Weniger zeigen'; if (auf) k.scrollIntoView({ block: 'nearest' }); break; }
     case 'schnell': schnellBestaetigen(id); break;
     case 'projekt': S.ansicht = { typ: 'projekt', id }; blattZu(); render(); inhalt.scrollTop = 0; break;
     case 'kontakt': S.ansicht = { typ: 'kontakt', id, von: S.ansicht?.typ === 'projekt' ? 'projekt' : '', zurueckZu: S.ansicht }; blattZu(); render(); inhalt.scrollTop = 0; break;
