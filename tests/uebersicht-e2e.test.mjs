@@ -48,7 +48,7 @@ function testdaten() {
   return { projekte, kontakte, eingang, aufgaben };
 }
 
-async function geraet() {
+async function geraet(mehr = null) {
   const ctx = await browser.newContext({ ...devices['iPhone 14'], deviceScaleFactor: 1 });
   const p = await ctx.newPage();
   p.fehler = [];
@@ -62,7 +62,7 @@ async function geraet() {
   await p.evaluate(async d => {
     const { db } = await import('/js/db.js');
     for (const [s, liste] of Object.entries(d)) for (const x of liste) await db.speichere(s, x);
-  }, testdaten());
+  }, mehr ? mehr(testdaten()) : testdaten());
   await p.reload();
   await p.locator('.tab[data-tab="projekte"]').waitFor();
   return { ctx, p };
@@ -74,7 +74,8 @@ test('Projekte: oben das lauteste Projekt von heute, darunter die Liste eingekla
   await p.getByText('Laut Straße 1').first().waitFor();
   const heute = await p.locator('#inhalt > .plist[data-a="projekt"]').evaluateAll(l => l.map(x => x.querySelector('b').textContent));
   assert.deepEqual(heute, ['Laut Straße 1', 'Leise Weg 2'], 'Laut (4 heute) vor Leise (1 heute, aber neuer)');
-  assert.match(await inhaltText(p), /4 heute/);
+  assert.match(await inhaltText(p), /Laut Straße 1\s*4 Nachrichten · 1 Aufgabe/);
+  assert.doesNotMatch(await inhaltText(p), /Gerüst steht|Passt/, 'Heute zeigt keinen Nachrichtentext');
   assert.doesNotMatch(await inhaltText(p), /Still Gasse 3/, 'gestern aktiv: nur in der eingeklappten Liste');
   await p.click('[data-a="liste-klapp"][data-tab="projekte"]');
   assert.match(await inhaltText(p), /Still Gasse 3/);
@@ -93,9 +94,10 @@ test('Kontakte: wer heute dran war (auch Gesendetes ohne Kontakt), Gestern aufkl
   await p.getByText('Heute').first().waitFor();
   const zeilen = await p.locator('#inhalt > .zeile.komm').evaluateAll(l => l.map(x => x.innerText));
   assert.equal(zeilen.length, 3, zeilen.join(' | '));
-  assert.match(zeilen[0], /Bert Maler[\s\S]*Du: Angebot bitte bis Freitag[\s\S]*Gesendet/);
+  assert.match(zeilen[0], /Bert Maler\s*1 Mail · von dir/);
+  assert.doesNotMatch(zeilen.join(' '), /Angebot bitte|Melde mich/, 'kein Nachrichtentext');
   assert.match(zeilen[1], /\+491700000099[\s\S]*Zuordnen/);
-  assert.match(zeilen[2], /Anna Bau[\s\S]*4 Nachrichten \(2 von dir\)/);
+  assert.match(zeilen[2], /Anna Bau\s*4 WhatsApp/);
   // Gestern eingeklappt
   assert.equal(await p.locator('details[data-klapp="gestern"]').getAttribute('open'), null);
   await p.click('details[data-klapp="gestern"] summary');
@@ -134,6 +136,28 @@ test('Kalender: heute fällige Aufgaben mit Überfälligem rot zuerst, Rest eing
   await p.click('[data-a="liste-klapp"][data-tab="kalender"]');
   const alle = await p.locator('#inhalt > .aufgabe b').allTextContents();
   assert.deepEqual(alle, ['Rechnung prüfen', 'Abnahme vorbereiten', 'Fliesen bemustern', 'Ordner sortieren']);
+  assert.deepEqual(p.fehler, []);
+  await ctx.close();
+});
+
+test('Heute zeigt höchstens 4 Einträge, der Rest steht hinter „+N weitere“', async () => {
+  const { ctx, p } = await geraet(d => {
+    for (let i = 1; i <= 4; i++) {
+      d.kontakte.push({ id: 'k_x' + i, name: 'Extra ' + i, tel: '+4917000001' + i });
+      d.eingang.push({ id: 'x' + i, richtung: 'ein', kanal: 'wa', kontaktId: 'k_x' + i, projektId: '', text: 'Hallo', fotos: [], status: 'erledigt', gelesen: true, zeit: um(0, '00:0' + i) });
+    }
+    return d;
+  });
+  await p.click('.tab[data-tab="kontakte"]');
+  await p.locator('.zeile.komm').first().waitFor();
+  assert.equal(await p.locator('#inhalt > .zeile.komm').count(), 4);
+  assert.equal((await p.textContent('[data-a="heute-alle"]')).trim(), '+ 3 weitere');
+  await p.click('[data-a="heute-alle"]');
+  assert.equal(await p.locator('#inhalt > .zeile.komm').count(), 7);
+  await p.click('[data-a="heute-alle"]');
+  assert.equal(await p.locator('#inhalt > .zeile.komm').count(), 4);
+  const breit = await p.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  assert.ok(breit <= 0, 'kein horizontales Scrollen: ' + breit);
   assert.deepEqual(p.fehler, []);
   await ctx.close();
 });

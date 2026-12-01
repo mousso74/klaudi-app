@@ -24,9 +24,10 @@ export function kommunikation(eingang, { heute = iso(new Date()), istKontakt = (
     const ohne = !e.kontaktId || !istKontakt(e.kontaktId);
     const s = ohne ? partnerSchluessel({ ...e, kontaktId: '' }) : 'k:' + e.kontaktId;
     if (!s) continue;
-    const g = toepfe[topf].get(s) || { schluessel: s, kontaktId: ohne ? '' : e.kontaktId, letzte: null, anzahl: 0, ein: 0, aus: 0, kanaele: [], projektIds: [] };
+    const g = toepfe[topf].get(s) || { schluessel: s, kontaktId: ohne ? '' : e.kontaktId, letzte: null, anzahl: 0, ein: 0, aus: 0, kanaele: [], proKanal: {}, projektIds: [] };
     g.anzahl++; g[e.richtung === 'aus' ? 'aus' : 'ein']++;
     if (!g.kanaele.includes(e.kanal)) g.kanaele.push(e.kanal);
+    g.proKanal[e.kanal] = (g.proKanal[e.kanal] || 0) + 1;
     if (e.projektId && !g.projektIds.includes(e.projektId)) g.projektIds.push(e.projektId);
     if (!g.letzte || e.zeit > g.letzte.zeit) g.letzte = e;
     toepfe[topf].set(s, g);
@@ -59,4 +60,19 @@ export function aufgabenHeute(aufgaben, { heute = iso(new Date()) } = {}) {
   const offen = aufgaben.filter(a => !a.erledigt).sort((a, b) => (a.faellig || '9').localeCompare(b.faellig || '9') || String(a.text).localeCompare(String(b.text), 'de'));
   const faellig = offen.filter(a => a.faellig && a.faellig <= heute);
   return { faellig, ueberfaellig: faellig.filter(a => a.faellig < heute).length, rest: offen.filter(a => !faellig.includes(a)) };
+}
+
+// „Heute“ kurz halten: höchstens so viele Einträge, der Rest steht hinter „+N weitere“
+export const HEUTE_MAX = 4;
+export const kuerzen = (liste, alle = false, max = HEUTE_MAX) => alle || liste.length <= max ? { zeigen: liste, weitere: 0 } : { zeigen: liste.slice(0, max), weitere: liste.length - max };
+
+// Eine Zeile statt Nachrichtentext: „2 WhatsApp · 1 Mail“, ganz von dir: „· von dir“
+const KANAL_KURZ = { wa: 'WhatsApp', mail: 'Mail', tel: 'Mailbox' };
+export function kommKurz(g) {
+  const teile = Object.entries(g.proKanal || {}).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${n} ${KANAL_KURZ[k] || k}`);
+  return teile.join(' · ') + (g.aus && !g.ein ? ' · von dir' : '');
+}
+export function projektKurz({ anzahl, nachrichten = 0, termine = 0, neu = 0 }, offeneAufgaben = 0) {
+  return [nachrichten ? nachrichten + (nachrichten === 1 ? ' Nachricht' : ' Nachrichten') : '', termine ? termine + (termine === 1 ? ' Termin' : ' Termine') : '',
+    neu ? neu + ' neu' : '', offeneAufgaben ? offeneAufgaben + (offeneAufgaben === 1 ? ' Aufgabe' : ' Aufgaben') : ''].filter(Boolean).join(' · ') || (anzahl ? 'heute angelegt' : '');
 }

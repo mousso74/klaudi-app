@@ -5,13 +5,13 @@ import { regelZuordnung, ausgehendZuordnung, zone, treffer, e164, kollisionen, k
 import { standVeraltet, zaehltFuerStand, STAND_THEMEN } from './stand.js';
 import { esc, KANAELE, ROLLEN, kuerzel, zeitKurz, isoTag, langDatum, wt, terminStart, sendeLink, bildVerkleinern, ics, dateiTeilenOderLaden, spracheStarten, vorlesen as vorlesenRoh, vorlesenServer, vorlesenStopp, vorlesenPause, vorlesenWeiter, vorleseZustand, audioEntsperren, liestVor, vorleseStatus, deutscheStimmen, stimmenLaden, stimmQualitaet, stimmName } from './hilfen.js';
 import { demoDaten } from './demo.js';
-import { kommunikation, projekteHeute, aufgabenHeute, ueberfaellig } from './uebersicht.js';
+import { kommunikation, projekteHeute, aufgabenHeute, ueberfaellig, kuerzen, kommKurz, projektKurz } from './uebersicht.js';
 import { nachrichtText, standText, aufgabeText, aufgabenText, terminText, termineText, lesenBefehl, lesenAusAuswahl } from './vorlesen.js';
 import { vormerken, allesVormerken, anmelden, abgleichen, nehmen, lokalBehalten } from './sync.js';
 import { SERVER } from './config.js';
 import { kostenRechnen, kostenCsv, kostenEinstellungen, euro, STANDARD as KOSTEN_STANDARD, PREISE_STAND } from './kosten.js';
 
-const APP_VERSION = '1.14.0';
+const APP_VERSION = '1.14.1';
 const $ = s => document.querySelector(s);
 // Vorlesen mit der in den Einstellungen gewählten Stimme und dem Tempo dieses Geräts
 // Vorlesen: Server-Stimme (KugelAudio „Tanja“), wenn eingerichtet und gewählt; sonst oder bei Fehler die Stimme des Geräts
@@ -179,7 +179,7 @@ const inhalt = $('#inhalt');
 const S = {
   einst: {}, projekte: [], kontakte: [], eingang: [], termine: [], aufgaben: [],
   tab: 'projekte', ansicht: null, // {typ:'projekt'|'kontakt', id}
-  tagAuswahl: isoTag(new Date()), suche: '', laeuft: new Set(), archivAuf: false, standLaeuft: new Set(), listeAuf: {}
+  tagAuswahl: isoTag(new Date()), suche: '', laeuft: new Set(), archivAuf: false, standLaeuft: new Set(), listeAuf: {}, heuteAlle: {}
 };
 
 async function laden() {
@@ -384,6 +384,9 @@ function sucheVerbinden(neuZeichnen) {
   const s = $('#suche'); if (!s) return;
   s.oninput = () => { S.suche = s.value; const pos = s.selectionStart; neuZeichnen(); const n = $('#suche'); n.focus(); n.setSelectionRange(pos, pos); };
 }
+// „+N weitere“ unter Heute; einmal angetippt bleibt alles offen, bis du wieder „Weniger“ wählst
+const mehrZeile = (tab, weitere) => weitere ? `<button class="mehr" data-a="heute-alle" data-tab="${tab}">+ ${weitere} weitere</button>`
+  : S.heuteAlle[tab] ? `<button class="mehr" data-a="heute-alle" data-tab="${tab}">Weniger zeigen</button>` : '';
 const uhrzeit = z => new Date(z).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
 
 function renderStart() {
@@ -407,10 +410,11 @@ function renderStart() {
     if (nz.length) h += `<button class="plist nz" data-a="nz-liste"><span class="ordner">${ic('i-ordner')}</span><span class="txt"><b>Nicht zugeordnet</b><small>Zuordnen, neues Projekt oder nicht speichern</small></span><span class="anz neu">${nz.length}</span></button>`;
     if (S.projekte.length) {
       h += `<p class="label">Heute</p>`;
-      h += laut.length ? laut.map(({ p, anzahl, neu, letzt }) => `<button class="plist" data-a="projekt" data-id="${p.id}">
+      const { zeigen, weitere } = kuerzen(laut, S.heuteAlle.projekte);
+      h += laut.length ? zeigen.map(x => `<button class="plist kurz" data-a="projekt" data-id="${x.p.id}">
         <span class="ordner">${ic('i-ordner')}</span>
-        <span class="txt"><b>${esc(p.name)}</b><small>${esc([anzahl ? anzahl + ' heute' : '', letzt ? (KANAELE[letzt.kanal]?.name || '') + ' ' + zeitKurz(letzt.zeit) : '', (letzt?.vorlage?.titel || '').slice(0, 40)].filter(Boolean).join(' · '))}</small></span>
-        ${neu ? `<span class="chip">Neu</span>` : `<span class="anz laut">${anzahl}</span>`}</button>`).join('')
+        <span class="txt"><b>${esc(x.p.name)}</b><small>${esc(projektKurz(x, S.aufgaben.filter(a => a.projektId === x.p.id && !a.erledigt).length))}</small></span>
+        ${x.neu ? `<span class="chip">Neu</span>` : ''}</button>`).join('') + mehrZeile('projekte', weitere)
         : `<div class="leer klein">Heute noch nichts los.</div>`;
     }
     if (!o.length && !nz.length && !h && !S.projekte.length) h += `<div class="leer"><b>Alles erledigt.</b><br>Frag klaudi über den Sprech-Knopf unten oder halte etwas fest${waDirekt() ? '. WhatsApp kommt von selbst rein' : ''}.</div>`;
@@ -596,13 +600,9 @@ function terminZeile(t) {
 function kommZeile(g) {
   const k = kontakt(g.kontaktId), e = g.letzte;
   const name = k?.name || e.waName || e.von || e.tel || e.email || 'Unbekannt';
-  const proj = g.projektIds.map(projekt).filter(Boolean).map(p => p.name);
-  const text = (e.richtung === 'aus' ? 'Du: ' : '') + (e.vorlage?.zusammenfassung || e.text || (e.fotos?.length ? e.fotos.length + ' Foto(s)' : ''));
-  const unter = [uhrzeit(e.zeit), proj.slice(0, 2).join(', '), text.slice(0, 90)].filter(Boolean).join(' · ');
-  const zaehler = g.anzahl > 1 ? `${g.anzahl} Nachrichten${g.aus && g.ein ? ` (${g.aus} von dir)` : g.aus ? ' von dir' : ''}` : '';
-  return `<button class="zeile komm" ${k ? `data-a="kontakt" data-id="${k.id}"` : `data-a="eingang" data-id="${e.id}"`}>${avatar(name, e.kanal)}
-    <span class="txt"><b>${esc(name)}</b><small>${esc(unter)}</small>${zaehler ? `<small class="zaehler">${esc(zaehler)}</small>` : ''}</span>
-    ${k ? (e.richtung === 'aus' ? `<span class="chip grau">Gesendet</span>` : '') : `<span class="chip">Zuordnen</span>`}</button>`;
+  return `<button class="zeile komm kurz" ${k ? `data-a="kontakt" data-id="${k.id}"` : `data-a="eingang" data-id="${e.id}"`}>${avatar(name, e.kanal, 'klein')}
+    <span class="txt"><b>${esc(name)}</b><small>${esc(kommKurz(g))}</small></span>
+    ${k ? '' : `<span class="chip">Zuordnen</span>`}</button>`;
 }
 function renderKontakte() {
   const q = S.suche.trim().toLowerCase();
@@ -612,7 +612,8 @@ function renderKontakte() {
   let h = '';
   if (!q) {
     h += `<p class="label">Heute</p>`;
-    h += komm.heute.length ? komm.heute.map(kommZeile).join('') : `<div class="leer klein">Heute noch mit niemandem geschrieben.</div>`;
+    const { zeigen, weitere } = kuerzen(komm.heute, S.heuteAlle.kontakte);
+    h += komm.heute.length ? zeigen.map(kommZeile).join('') + mehrZeile('kontakte', weitere) : `<div class="leer klein">Heute noch mit niemandem geschrieben.</div>`;
     for (const [teil, titel] of [['gestern', 'Gestern'], ['woche', 'Davor (bis 7 Tage)']]) {
       if (komm[teil].length) h += `<details class="klapp" data-klapp="${teil}"><summary>${titel} (${komm[teil].length})</summary>${komm[teil].map(kommZeile).join('')}</details>`;
     }
@@ -677,7 +678,8 @@ function renderKalender() {
   // Darunter: was heute fällig ist (Überfälliges rot und zuerst), der Rest eingeklappt
   const { faellig, ueberfaellig: n, rest } = aufgabenHeute(S.aufgaben, { heute });
   h += `<p class="label">Heute fällig${n ? ` <small class="rot">${n} überfällig</small>` : ''}</p>`;
-  h += faellig.length ? faellig.map(aufgabeZeile).join('') : `<div class="leer klein">Heute ist keine Aufgabe fällig.</div>`;
+  const kurz = kuerzen(faellig, S.heuteAlle.kalender);
+  h += faellig.length ? kurz.zeigen.map(aufgabeZeile).join('') + mehrZeile('kalender', kurz.weitere) : `<div class="leer klein">Heute ist keine Aufgabe fällig.</div>`;
   if (rest.length) {
     const auf = listeOffen('kalender', !faellig.length);
     h += klappZeile('kalender', 'i-haken', `${rest.length} ${rest.length === 1 ? 'weitere offene Aufgabe' : 'weitere offene Aufgaben'}`, 'nach Fälligkeit, ohne Datum am Ende', auf);
@@ -1960,6 +1962,7 @@ document.addEventListener('click', async ev => {
     }
     case 'nz-weg': nichtSpeichern(S.eingang.find(x => x.id === id)); break;
     case 'archiv': S.archivAuf = !S.archivAuf; render(); break;
+    case 'heute-alle': S.heuteAlle[b.dataset.tab] = !S.heuteAlle[b.dataset.tab]; render(); break;
     case 'liste-klapp': S.listeAuf[b.dataset.tab] = b.dataset.auf !== '1'; render(); break;
     case 'sperre-weg': {
       // Nur die eine Zeile entfernen: Liste bleibt offen, Suche und ungespeicherte Eingaben im Blatt bleiben erhalten
