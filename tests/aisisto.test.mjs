@@ -530,7 +530,7 @@ test('Nachricht mit neuer Mail-Adresse: Kontakt mit einem Tipp ergänzen statt A
   await text(p, 'werden beim Übernehmen angelegt');
   assert.equal(await p.locator('#blatt [data-a="kd-ok"]').count(), 1, 'bekannte Nummer und Adresse nicht nochmal');
   assert.equal(await p.locator('#blatt [data-a="erledigen"]').innerText(), 'Übernehmen & erledigt');
-  assert.match(await p.locator('#blatt [data-a="neu-ordnen"]').innerText(), /neu einordnen/);
+  assert.match(await p.locator('#blatt [data-a="neu-ordnen"]').innerText(), /Neu auswerten lassen/);
   await p.click('#blatt [data-a="kd-ok"]');
   await text(p, 'Aufgabe abgehakt');
   const k = (await p.evaluate(async () => (await import('/js/db.js')).db.alle('kontakte'))).find(x => x.id === 'k_1');

@@ -2,6 +2,7 @@
 // Reine Funktionen ohne Browser-Abhängigkeit, damit sie auch in Node getestet werden.
 import { norm, projekteImText } from './rechnen.js';
 import { KANAELE, langDatum, isoTag } from './hilfen.js';
+import { nachrichtTeilen } from './nachricht.js';
 
 const LANG = 1200; // längere Nachrichten (Mails mit Signatur) werden als Zusammenfassung gelesen
 const datumGesprochen = iso => langDatum(new Date(iso + 'T12:00:00'));
@@ -22,7 +23,7 @@ const nameVon = (e, d) => d.kontakte.find(k => k.id === e.kontaktId)?.name || e.
 // Eine Nachricht so, wie man sie hören will: wer, wann, was; auf Wunsch mit dem offenen Antwortvorschlag
 export function nachrichtText(e, d, { entwurf = true, heute = new Date(), wann = true } = {}) {
   const v = e.vorlage, name = nameVon(e, d), kanal = KANAELE[e.kanal]?.name || 'Nachricht';
-  const roh = String(e.text || '').replace(/^\[(Sprachnachricht|Mailbox)\]\s*/, '').trim();
+  const roh = String(e.kanal === 'mail' ? nachrichtTeilen(e).kern : e.text || '').replace(/^\[(Sprachnachricht|Mailbox)\]\s*/, '').trim();
   const inhalt = roh.length > LANG && v?.zusammenfassung ? 'Zusammengefasst: ' + v.zusammenfassung : (roh || v?.zusammenfassung || (e.fotos?.length ? `${e.fotos.length} Foto${e.fotos.length > 1 ? 's' : ''} ohne Text` : 'ohne Text'));
   const kopf = e.richtung === 'aus' ? `Deine ${kanal} an ${name || 'Unbekannt'}` : e.kanal === 'memo' ? 'Deine Sprachnotiz' : e.kanal === 'notiz' ? 'Deine Notiz' : `${kanal} von ${name || 'Unbekannt'}`;
   const offen = entwurf && e.richtung !== 'aus' ? (v?.entwuerfe || []).find(x => !x.gesendet) : null;
