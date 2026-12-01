@@ -76,3 +76,11 @@ export function projektKurz({ anzahl, nachrichten = 0, termine = 0, neu = 0 }, o
   return [nachrichten ? nachrichten + (nachrichten === 1 ? ' Nachricht' : ' Nachrichten') : '', termine ? termine + (termine === 1 ? ' Termin' : ' Termine') : '',
     neu ? neu + ' neu' : '', offeneAufgaben ? offeneAufgaben + (offeneAufgaben === 1 ? ' Aufgabe' : ' Aufgaben') : ''].filter(Boolean).join(' · ') || (anzahl ? 'heute angelegt' : '');
 }
+
+// Termin vorbei: mit Uhrzeit nach dem Ende (Beginn + Dauer, sonst 60 Min.), ganztägig ab 18 Uhr des Tages
+export const GANZTAG_ENDE = '18:00';
+export function terminVorbei(t, jetzt = new Date()) {
+  if (!t?.datum) return false;
+  const ende = t.uhrzeit ? new Date(new Date(`${t.datum}T${t.uhrzeit}:00`).getTime() + (Number(t.dauerMin) || 60) * 60e3) : new Date(`${t.datum}T${GANZTAG_ENDE}:00`);
+  return !isNaN(ende) && jetzt >= ende;
+}

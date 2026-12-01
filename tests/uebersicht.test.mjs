@@ -1,7 +1,7 @@
 // Einheitliche Übersicht (1.14): Kontakte „Heute“, Projekte nach Lautstärke, Aufgaben heute fällig
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { kommunikation, projekteHeute, aufgabenHeute, ueberfaellig, partnerSchluessel, kuerzen, kommKurz, projektKurz } from '../js/uebersicht.js';
+import { kommunikation, projekteHeute, aufgabenHeute, ueberfaellig, partnerSchluessel, kuerzen, kommKurz, projektKurz, terminVorbei } from '../js/uebersicht.js';
 
 const HEUTE = '2026-12-01';
 const z = (tag, uhr) => new Date(`${tag}T${uhr}:00`).toISOString();
@@ -87,4 +87,18 @@ test('Heute knapp: Zusammenfassung statt Text, höchstens 4 Einträge', () => {
   assert.deepEqual(kuerzen(l), { zeigen: [1, 2, 3, 4], weitere: 2 });
   assert.deepEqual(kuerzen(l, true), { zeigen: l, weitere: 0 });
   assert.deepEqual(kuerzen([1, 2, 3, 4]), { zeigen: [1, 2, 3, 4], weitere: 0 });
+});
+
+test('Termin vorbei: nach dem Ende, ganztägig ab 18 Uhr', () => {
+  const um = h => new Date(`${HEUTE}T${h}:00`);
+  const t = { datum: HEUTE, uhrzeit: '10:00', dauerMin: 90 };
+  assert.equal(terminVorbei(t, um('11:29')), false);
+  assert.equal(terminVorbei(t, um('11:30')), true);
+  assert.equal(terminVorbei({ datum: HEUTE, uhrzeit: '10:00' }, um('10:59')), false, 'ohne Dauer 60 Min.');
+  assert.equal(terminVorbei({ datum: HEUTE, uhrzeit: '10:00' }, um('11:00')), true);
+  assert.equal(terminVorbei({ datum: HEUTE, uhrzeit: '' }, um('17:59')), false);
+  assert.equal(terminVorbei({ datum: HEUTE }, um('18:00')), true);
+  assert.equal(terminVorbei({ datum: '2026-11-30' }, um('08:00')), true, 'gestern ganztägig');
+  assert.equal(terminVorbei({ datum: '2026-12-02', uhrzeit: '07:00' }, um('23:00')), false);
+  assert.equal(terminVorbei({}), false);
 });

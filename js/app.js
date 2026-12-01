@@ -5,13 +5,13 @@ import { regelZuordnung, ausgehendZuordnung, zone, treffer, e164, kollisionen, k
 import { standVeraltet, zaehltFuerStand, STAND_THEMEN } from './stand.js';
 import { esc, KANAELE, ROLLEN, kuerzel, zeitKurz, isoTag, langDatum, wt, terminStart, sendeLink, bildVerkleinern, ics, dateiTeilenOderLaden, spracheStarten, vorlesen as vorlesenRoh, vorlesenServer, vorlesenStopp, vorlesenPause, vorlesenWeiter, vorleseZustand, audioEntsperren, liestVor, vorleseStatus, deutscheStimmen, stimmenLaden, stimmQualitaet, stimmName } from './hilfen.js';
 import { demoDaten } from './demo.js';
-import { kommunikation, projekteHeute, aufgabenHeute, ueberfaellig, kuerzen, kommKurz, projektKurz } from './uebersicht.js';
+import { kommunikation, projekteHeute, aufgabenHeute, ueberfaellig, terminVorbei, kuerzen, kommKurz, projektKurz } from './uebersicht.js';
 import { nachrichtText, standText, aufgabeText, aufgabenText, terminText, termineText, lesenBefehl, lesenAusAuswahl } from './vorlesen.js';
 import { vormerken, allesVormerken, anmelden, abgleichen, nehmen, lokalBehalten } from './sync.js';
 import { SERVER } from './config.js';
 import { kostenRechnen, kostenCsv, kostenEinstellungen, euro, STANDARD as KOSTEN_STANDARD, PREISE_STAND } from './kosten.js';
 
-const APP_VERSION = '1.14.1';
+const APP_VERSION = '1.14.2';
 const $ = s => document.querySelector(s);
 // Vorlesen mit der in den Einstellungen gewählten Stimme und dem Tempo dieses Geräts
 // Vorlesen: Server-Stimme (KugelAudio „Tanja“), wenn eingerichtet und gewählt; sonst oder bei Fehler die Stimme des Geräts
@@ -485,7 +485,7 @@ function renderProjekt(id) {
   if (laeuft) h += `<div class="denkt"><i></i>klaudi führt den Stand nach …</div>`;
   else if (veraltet && !kiBereit()) h += `<p class="hinweis">Es gibt neue Nachrichten. Für den Stand bitte am Server anmelden.</p>`;
   // 3. Kompakte Zeile
-  const naechster = termine[0];
+  const naechster = termine.find(t => !terminVorbei(t));
   h += `<button class="kompakt" data-a="projekt-aufgaben" data-id="${id}">${ic('i-haken')}<span>${offeneA.length ? offeneA.length + (offeneA.length === 1 ? ' offene Aufgabe' : ' offene Aufgaben') : 'Keine offenen Aufgaben'} · ${naechster ? 'nächster Termin ' + esc(terminKurz(naechster)) : 'kein Termin'}</span>${ic('i-pfeil')}</button>`;
   // Neues zum Bestätigen
   if (neu.length) { h += `<p class="label">Neu</p>`; for (const e of neu) { h += eingangZeile(e); if (e.vorlage && e.status !== 'abgelegt') h += vorlageKarte(e); } }
@@ -593,7 +593,9 @@ function aufgabeBlatt(id) {
 function terminZeile(t) {
   const p = projekt(t.projektId);
   const heute = t.datum === isoTag(new Date());
-  return `<button class="termin" data-a="termin" data-id="${t.id}"><time>${t.uhrzeit || 'ganzt.'}${heute || S.tab === 'kalender' ? '' : `<br><small>${t.datum.split('-').reverse().slice(0, 2).join('.')}.</small>`}</time><span><b>${esc(p?.name || t.titel)}</b><small>${esc(p ? t.titel : '')}${t.kontaktId && kontakt(t.kontaktId) ? ' · ' + esc(kontakt(t.kontaktId).name) : ''}</small></span></button>`;
+  // Vorbei: bleibt sichtbar, aber durchgestrichen (ganztägig ab 18 Uhr)
+  const vorbei = terminVorbei(t);
+  return `<button class="termin${vorbei ? ' vorbei' : ''}" data-a="termin" data-id="${t.id}"${vorbei ? ' aria-label="vorbei"' : ''}><time>${t.uhrzeit || 'ganzt.'}${heute || S.tab === 'kalender' ? '' : `<br><small>${t.datum.split('-').reverse().slice(0, 2).join('.')}.</small>`}</time><span><b>${esc(p?.name || t.titel)}</b><small>${esc(p ? t.titel : '')}${t.kontaktId && kontakt(t.kontaktId) ? ' · ' + esc(kontakt(t.kontaktId).name) : ''}</small></span></button>`;
 }
 
 // Kontakte: oben, mit wem du heute geschrieben hast (ein- und ausgehend), Gestern und die Tage davor aufklappbar; darunter alle Kontakte A bis Z
@@ -1707,6 +1709,12 @@ document.addEventListener('pointerdown', ev => {
 }, { passive: true });
 document.addEventListener('touchstart', () => {}, { passive: true }); // iOS: sonst greift :active nicht
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { synchronisieren(); faehigkeitenHolen(); } });
+// Bleibt klaudi offen, werden vorbeigegangene Termine jede Minute durchgestrichen (ohne ein offenes Blatt oder die Suche zu stören)
+setInterval(() => {
+  if (document.visibilityState !== 'visible' || !$('#blatt').hidden || document.activeElement?.id === 'suche') return;
+  const da = [...inhalt.querySelectorAll('.termin[data-id]')];
+  if (da.some(b => b.classList.contains('vorbei') !== terminVorbei(S.termine.find(t => t.id === b.dataset.id)))) render();
+}, 60e3);
 
 // Selbst gesendete Nachrichten (vom Handy über WhatsApp, aus Gmail „Gesendet“): ohne Claude und ohne Rückfrage in den Verlauf.
 // Kontakt über Nummer/Adresse, Projekt über das laufende Gespräch; was aus klaudi gesendet wurde, wird nicht doppelt geführt.

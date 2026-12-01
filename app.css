@@ -335,3 +335,6 @@ details.klapp .zeile{margin:0}
 .kurz .txt small{flex:1 1 0;min-width:0;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;-webkit-line-clamp:unset}
 .zeile.komm.kurz{min-height:52px;padding:4px 0}
 .mehr{display:block;width:100%;min-height:48px;text-align:left;padding:0 2px;color:var(--o-tief);font-weight:700}
+/* 1.14.2: vergangene Termine durchgestrichen, ganztägige ab 18 Uhr */
+.termin.vorbei time,.termin.vorbei b,.termin.vorbei small{text-decoration:line-through;color:var(--l)}
+.termin.vorbei>span{border-left-color:#c9ccd1;opacity:.75}
