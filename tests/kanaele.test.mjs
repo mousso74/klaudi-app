@@ -229,7 +229,7 @@ test('Verbindungen: Status je Anbindung, Trennen und wieder Verbinden (Kalender,
 
   // Gmail: Skript v2 meldet sich, altes Skript wird erkannt, nach dem Trennen 410 → Skript schaltet sich ab
   const { skript } = (await json('/api/mailskript', { token: t })).d;
-  assert.match(skript, /const VERSION = 3;/); assert.match(skript, /code === 404 \|\| code === 410/); assert.match(skript, /deleteTrigger/);
+  assert.match(skript, /const VERSION = 4;/); assert.match(skript, /code === 404 \|\| code === 410/); assert.match(skript, /deleteTrigger/);
   new Function(skript.replace(/^const /gm, 'var '));
   const ziel = skript.match(/const KLAUDI = '([^']+)'/)[1];
   const mail = b => fetch(ziel, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) });

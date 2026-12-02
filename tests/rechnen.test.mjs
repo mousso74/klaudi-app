@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ostern, feiertageBayern, feiertag, kw, kwFaelligkeit, wochentagFehler, kollisionen, vorlagePruefen, e164, regelZuordnung, zone, treffer, kalenderHilfe, kontaktDatenImText, ausgehendZuordnung } from '../js/rechnen.js';
+import { ostern, feiertageBayern, feiertag, kw, kwFaelligkeit, wochentagFehler, kollisionen, vorlagePruefen, e164, regelZuordnung, zone, treffer, kalenderHilfe, kontaktDatenImText, ausgehendZuordnung, antwortAdresse } from '../js/rechnen.js';
 
 test('Ostern und Feiertage Bayern', () => {
   assert.equal(ostern(2026).toISOString().slice(0, 10), '2026-04-05');
@@ -236,4 +236,27 @@ test('Selbst gesendete Nachricht: Kontakt über Nummer/Adresse/Chat, Projekt üb
   assert.equal(ausgehendZuordnung(aus({ tel: '+491701234567', text: 'Etwas anderes' }), { projekte, kontakte, eingang: [{ ...eingang[0], kanal: 'wa', text: 'Passt' }] }).doppelt, '');
   assert.equal(ausgehendZuordnung(aus({ tel: '+491711111111' }), { projekte, kontakte, eingang: [{ id: 'x', richtung: 'aus', kanal: 'wa', kontaktId: 'k1', zeit: vor(2), text: 'Passt, komme morgen.', ausKlaudi: true }] }).doppelt, '');
   assert.equal(ausgehendZuordnung(aus({ tel: '+491701234567' }), { projekte, kontakte, eingang: [{ id: 'x', richtung: 'aus', kanal: 'wa', kontaktId: 'k1', zeit: vor(60 * 8), text: 'Passt, komme morgen.', ausKlaudi: true }] }).doppelt, '');
+});
+
+test('Antwort auf Mail: geht an die Absenderadresse der Mail (Reply-To vor From), nicht an die Hauptadresse des Kontakts', () => {
+  const k = { id: 'k1', name: 'Max Muster', email: 'max@firma.example', emails: ['max.privat@example.com'] };
+  const e = { kanal: 'mail', richtung: 'ein', email: 'max.privat@example.com', kontaktId: 'k1' };
+  // Kontakt hat andere Hauptadresse: Antwort trotzdem an die Adresse, von der die Mail kam
+  assert.equal(antwortAdresse(e, { kanal: 'mail', kontakt_id: 'k1' }, k), 'max.privat@example.com');
+  // Claude hat den Kontakt erkannt, Zuordnung noch nicht gespeichert
+  assert.equal(antwortAdresse({ ...e, kontaktId: '', vorlage: { kontakt_id: 'k1' } }, { kanal: 'mail', kontakt_id: 'k1' }, k), 'max.privat@example.com');
+  // Kontakt hat gar keine Adresse (z.B. nur aus WhatsApp bekannt)
+  assert.equal(antwortAdresse(e, { kanal: 'mail', kontakt_id: 'k1' }, { id: 'k1', name: 'Max', tel: '+49170' }), 'max.privat@example.com');
+  // ohne Kontakt-ID: erster Entwurf antwortet dem Absender
+  assert.equal(antwortAdresse(e, { kanal: 'mail', kontakt_id: '' }, null, 0), 'max.privat@example.com');
+  // Reply-To hat Vorrang
+  assert.equal(antwortAdresse({ ...e, antwortAn: 'assistenz@example.com' }, { kanal: 'mail', kontakt_id: 'k1' }, k), 'assistenz@example.com');
+  // Entwurf an einen anderen Beteiligten: dessen Kontaktadresse
+  const b = { id: 'k2', name: 'Bea Bau', email: 'bea@example.com' };
+  assert.equal(antwortAdresse(e, { kanal: 'mail', kontakt_id: 'k2' }, b, 1), 'bea@example.com');
+  assert.equal(antwortAdresse(e, { kanal: 'mail', kontakt_id: '' }, null, 1), '');
+  // Eingang war keine Mail (WhatsApp): Kontaktadresse
+  assert.equal(antwortAdresse({ kanal: 'wa', richtung: 'ein', tel: '+49170', kontaktId: 'k1' }, { kanal: 'mail', kontakt_id: 'k1' }, k), 'max@firma.example');
+  // WhatsApp-Entwurf: keine Adresse
+  assert.equal(antwortAdresse(e, { kanal: 'wa', kontakt_id: 'k1' }, k), '');
 });

@@ -134,6 +134,14 @@ export const nummernVon = k => einmalig([k?.tel, ...(k?.tels || [])].map(e164));
 export const adressenVon = k => einmalig([k?.email, ...(k?.emails || [])].map(x => String(x || '').trim().toLowerCase()));
 export const hatNummer = (k, tel) => !!tel && nummernVon(k).includes(e164(tel));
 export const hatAdresse = (k, mail) => !!mail && adressenVon(k).includes(String(mail).trim().toLowerCase());
+// Antwort auf eine eingegangene Mail: an die Adresse, von der sie kam (Reply-To, sonst From),
+// nicht an die Hauptadresse des Kontakts. Entwürfe an andere Beteiligte gehen an deren Kontaktadresse.
+export function antwortAdresse(e, x, k, i = 0) {
+  if (x?.kanal !== 'mail') return '';
+  const ausMail = e?.kanal === 'mail' && e?.richtung !== 'aus' ? String(e.antwortAn || e.email || '').trim().toLowerCase() : '';
+  const anAbsender = x.kontakt_id ? [e?.kontaktId, e?.vorlage?.kontakt_id].includes(x.kontakt_id) || hatAdresse(k, e?.email) : i === 0;
+  return (anAbsender && ausMail) || adressenVon(k)[0] || '';
+}
 // Sammeladressen und Zentralnummern gehören zur Firma, nicht zu einer Person: nie automatisch zusammenführen
 export const istSammeladresse = m => /^(info|office|buero|büro|kontakt|mail|post|service|verwaltung|zentrale|team|hallo|hello|rechnung|rechnungen|buchhaltung|einkauf|vertrieb|auftrag|anfrage|empfang|support|noreply|no-reply|bauleitung|projekt|projekte)[.\-_\d]*@/i.test(String(m || '').trim());
 // Neue Kontaktdaten aus einer Nachricht (z.B. „meine Mail ist …“): nur was beim Kontakt noch fehlt

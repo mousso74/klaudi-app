@@ -1,7 +1,7 @@
 import { db, einstellungen, einstellungenSpeichern, neueId, exportieren, importieren } from './db.js';
 import { ordnen, ueberarbeiten, sprechen, schluesselTesten, vergleichen, fehlerText, standFortschreiben, STANDARD_MODELL, STANDARD_STIL } from './ki.js';
 import { MODELLE, ANBIETER, AUFGABEN, anbieterVon, modellName } from './anbieter.js';
-import { regelZuordnung, ausgehendZuordnung, zone, treffer, e164, kollisionen, kontaktVorschlaege, gleicheNummer, nummernVon, adressenVon, hatNummer, hatAdresse, doppelteFinden, zielVonPaar, kontakteVereinen, kurznamen, kurznamenVorschlag, beteiligteEinmalig, kontaktDatenImText } from './rechnen.js';
+import { regelZuordnung, ausgehendZuordnung, zone, treffer, e164, kollisionen, kontaktVorschlaege, gleicheNummer, nummernVon, adressenVon, hatNummer, hatAdresse, antwortAdresse, doppelteFinden, zielVonPaar, kontakteVereinen, kurznamen, kurznamenVorschlag, beteiligteEinmalig, kontaktDatenImText } from './rechnen.js';
 import { standVeraltet, zaehltFuerStand, STAND_THEMEN } from './stand.js';
 import { esc, KANAELE, ROLLEN, kuerzel, zeitKurz, isoTag, langDatum, wt, terminStart, sendeLink, bildVerkleinern, ics, dateiTeilenOderLaden, spracheStarten, vorlesen as vorlesenRoh, vorlesenServer, vorlesenStopp, vorlesenPause, vorlesenWeiter, vorleseZustand, audioEntsperren, liestVor, vorleseStatus, deutscheStimmen, stimmenLaden, stimmQualitaet, stimmName } from './hilfen.js';
 import { demoDaten } from './demo.js';
@@ -12,7 +12,7 @@ import { vormerken, allesVormerken, anmelden, abgleichen, nehmen, lokalBehalten 
 import { SERVER } from './config.js';
 import { kostenRechnen, kostenCsv, kostenEinstellungen, euro, STANDARD as KOSTEN_STANDARD, PREISE_STAND } from './kosten.js';
 
-const APP_VERSION = '1.15.1';
+const APP_VERSION = '1.15.2';
 const $ = s => document.querySelector(s);
 // Vorlesen mit der in den Einstellungen gewählten Stimme und dem Tempo dieses Geräts
 // Vorlesen: Server-Stimme (KugelAudio „Tanja“), wenn eingerichtet und gewählt; sonst oder bei Fehler die Stimme des Geräts
@@ -794,8 +794,9 @@ function zeigeEingang(id) {
     if ((v.entwuerfe || []).length) {
       h += `<h3>${v.entwuerfe.length > 1 ? v.entwuerfe.length + ' Entwürfe' : 'Antwort'}</h3>`;
       v.entwuerfe.forEach((x, i) => {
-        const k = kontakt(x.kontakt_id);
-        const ziel = x.kanal === 'wa' ? (k?.tel ? 'WhatsApp' : 'WhatsApp (Nummer fehlt, du wählst den Chat)') : x.kanal === 'mail' ? (k?.email ? 'E-Mail' : 'E-Mail (Adresse fehlt)') : 'Rückruf';
+        const k = kontakt(x.kontakt_id) || (i === 0 ? kontakt(e.kontaktId) : null);
+        const adr = antwortAdresse(e, x, k, i);
+        const ziel = x.kanal === 'wa' ? (k?.tel ? 'WhatsApp' : 'WhatsApp (Nummer fehlt, du wählst den Chat)') : x.kanal === 'mail' ? (adr ? 'E-Mail an ' + adr : 'E-Mail (Adresse fehlt)') : 'Rückruf';
         h += `<div class="karte" style="margin-bottom:8px"><p class="kk">${esc(ziel)}</p><b class="kt">${esc(x.empfaenger || k?.name || '')}</b>
           ${x.kanal === 'mail' && x.betreff ? `<div class="kz"><span>Betreff</span><b>${esc(x.betreff)}</b></div>` : ''}
           <div class="entwurf" id="ew-${i}">${esc(x.text)}</div>
@@ -995,10 +996,11 @@ async function entwurfSenden(e, i) {
   const nk = e.vorlage.neuer_kontakt;
   const neuerK = nk?.name && (nk.tel || nk.email) && (i === 0 || nk.name === x.empfaenger) ? { name: nk.name, tel: nk.tel, email: nk.email } : null;
   let k = kontakt(x.kontakt_id) || (i === 0 && (kontakt(e.kontaktId) || (e.tel ? { name: e.von, tel: e.tel } : null))) || neuerK;
+  const adr = antwortAdresse(e, x, k, i);
   const direkt = x.kanal === 'wa' && waDirekt() && k?.tel;
   // Link SOFORT öffnen (noch innerhalb des Tipps), sonst blockiert iOS das Öffnen
   if (!direkt) {
-    const link = sendeLink(x.kanal, k, x.text, x.betreff);
+    const link = sendeLink(x.kanal, x.kanal === 'mail' ? { ...k, email: adr } : k, x.text, x.betreff);
     if (x.kanal === 'wa') window.open(link, '_blank'); else location.href = link;
   }
   await zuordnungAnwenden(e, { ausBlatt: true });
@@ -1019,7 +1021,7 @@ async function entwurfSenden(e, i) {
   if (x.kanal !== 'tel') {
     // Kommt dieselbe Nachricht später über Unipile oder Gmail zurück, ersetzt sie diesen Eintrag (ausKlaudi), statt doppelt zu erscheinen
     const upId = gesendet?.id && gesendet.chat !== undefined ? 'up_' + String(gesendet.id).replace(/[^\w-]/g, '').slice(0, 80) : '';
-    await speichern('eingang', { id: upId || neueId('e'), richtung: 'aus', kanal: x.kanal, kontaktId: k?.id || '', von: x.empfaenger, tel: k?.tel || '', email: x.kanal === 'mail' ? (k?.email || '') : '',
+    await speichern('eingang', { id: upId || neueId('e'), richtung: 'aus', kanal: x.kanal, kontaktId: k?.id || '', von: x.empfaenger, tel: k?.tel || '', email: x.kanal === 'mail' ? adr : '',
       projektId: e.projektId, text: x.text, zeit: new Date().toISOString(), status: 'erledigt', bezug: e.id, ausKlaudi: true, ...(gesendet?.chat ? { unipileChat: gesendet.chat } : {}) });
   }
   // Wenn alle Entwürfe raus sind: Vorgang komplett übernehmen

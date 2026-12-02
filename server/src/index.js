@@ -554,6 +554,9 @@ async function mailAblegen(env, n) {
   const e = { id, richtung: 'ein', kanal: 'mail', von: String(n.von || n.email || '').slice(0, 120), email: String(n.email || '').toLowerCase().slice(0, 200), tel: '', kontaktId: '', projektId: '',
     betreff, text: (betreff ? 'Betreff: ' + betreff + '\n\n' : '') + text, fotos: bilder.map(a => `data:${a.mime};base64,${a.daten}`), zeit: new Date(n.zeit || Date.now()).toISOString(), status: 'neu', roh: true };
   if (n.cc) e.cc = String(n.cc).slice(0, 500);
+  // Reply-To (z.B. Newsletter-Systeme, Assistenz): Antworten gehen dorthin statt an den Absender
+  const antwortAn = adressen(n.antwortAn)[0]?.email || '';
+  if (antwortAn && antwortAn !== e.email) e.antwortAn = antwortAn.slice(0, 200);
   if (audio?.daten) {
     // Mailbox (z.B. sipgate-Voicemail per Mail): Anrufernummer aus Betreff oder Text, Aufnahme abschreiben
     const bytes = Uint8Array.from(atob(audio.daten), c => c.charCodeAt(0));
@@ -563,6 +566,7 @@ async function mailAblegen(env, n) {
     e.tel = nr ? '+' + nummer(nr) : '';
     e.von = e.tel || 'Mailbox';
     e.email = '';
+    delete e.antwortAn;
     e.text = abgeschrieben ? '[Mailbox] ' + abgeschrieben : '[Mailbox-Nachricht – Aufnahme konnte nicht abgeschrieben werden]';
     e.sprachnachricht = true;
   }
@@ -585,7 +589,7 @@ export function mailSkript(ziel) {
 // Einmal einrichten: Funktion „einrichten“ auswählen, Ausführen, Zugriff erlauben. Danach läuft es alle 5 Minuten.
 const KLAUDI = '${ziel}';
 const SUCHE = '{in:inbox in:sent} -category:promotions -category:social -category:forums';
-const VERSION = 3;
+const VERSION = 4;
 
 function einrichten() {
   ScriptApp.getProjectTriggers().forEach(t => ScriptApp.deleteTrigger(t));
@@ -608,7 +612,7 @@ function abholen() {
     const anhaenge = m.getAttachments({ includeInlineImages: false }).filter(a => a.getSize() < 8 * 1024 * 1024).slice(0, 5)
       .map(a => ({ name: a.getName(), mime: a.getContentType(), daten: Utilities.base64Encode(a.getBytes()) }));
     const n = { id: m.getId(), von: von.replace(/<[^>]+>/, '').replace(/"/g, '').trim(), email, cc: m.getCc(), betreff: m.getSubject(), text: m.getPlainBody().slice(0, 12000), zeit: m.getDate().toISOString(), anhaenge };
-    if (aus) { n.aus = true; n.an = m.getTo(); }
+    if (aus) { n.aus = true; n.an = m.getTo(); } else if (m.getReplyTo()) n.antwortAn = m.getReplyTo();
     if (!senden([n])) return;
     gemeldet = true;
   }
