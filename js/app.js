@@ -12,7 +12,7 @@ import { vormerken, allesVormerken, anmelden, abgleichen, nehmen, lokalBehalten 
 import { SERVER } from './config.js';
 import { kostenRechnen, kostenCsv, kostenEinstellungen, euro, STANDARD as KOSTEN_STANDARD, PREISE_STAND } from './kosten.js';
 
-const APP_VERSION = '1.15.0';
+const APP_VERSION = '1.15.1';
 const $ = s => document.querySelector(s);
 // Vorlesen mit der in den Einstellungen gewählten Stimme und dem Tempo dieses Geräts
 // Vorlesen: Server-Stimme (KugelAudio „Tanja“), wenn eingerichtet und gewählt; sonst oder bei Fehler die Stimme des Geräts
@@ -2043,32 +2043,62 @@ document.addEventListener('click', async ev => {
   }
 });
 
-// Entwurf per Sprache/Text korrigieren („Donnerstag lieber um 9“)
+// Entwurf per Sprache/Text korrigieren („Donnerstag lieber um 9“).
+// Ein Knopf: Mikrofon zum Beenden antippen → Änderung wird sofort übernommen. Getippt → „Übernehmen“.
 function korrigieren(e, i) {
   const x = e.vorlage.entwuerfe[i];
   const zurueck = () => zeigeEingang(e.id);
   blatt(kopfBlatt('Korrektur') + `<div class="entwurf">${esc(x.text)}</div>
-    <button class="mikgross" id="k-mik">${ic('i-mic')}</button>
+    <button class="mikgross" id="k-mik" aria-label="Aufnahme">${ic('i-mic')}</button>
     <p id="k-hinweis" class="hinweis" hidden></p>
     <label class="feld"><span>Was soll anders sein?</span><textarea id="k-text" style="min-height:70px" placeholder="z.B. Donnerstag lieber um 9"></textarea></label>
     <div class="knoepfe"><button class="knopf" id="k-ab">Abbrechen</button><button class="knopf ja" id="k-ok">Übernehmen</button></div>`, { beiSchliessen: () => { erkennung?.stop(); erkennung = null; } });
-  const mik = $('#k-mik');
-  const los = () => {
-    if (erkennung) { erkennung.stop(); return; }
-    erkennung = spracheStarten({ beiText: t => $('#k-text').value = t, beiEnde: () => { erkennung = null; mik.classList.remove('laeuft'); }, beiFehler: () => { erkennung = null; mik.classList.remove('laeuft'); $('#k-hinweis').hidden = false; $('#k-hinweis').textContent = 'Nutze das Mikrofon der iPhone-Tastatur.'; $('#k-text').focus(); } });
-    if (erkennung) mik.classList.add('laeuft'); else { $('#k-hinweis').hidden = false; $('#k-hinweis').textContent = 'Nutze das Mikrofon der iPhone-Tastatur.'; $('#k-text').focus(); }
-  };
-  mik.onclick = los; los();
-  $('#k-ab').onclick = () => { erkennung?.stop(); zurueck(); };
-  $('#k-ok').onclick = async () => {
-    erkennung?.stop();
-    const anw = $('#k-text').value.trim(); if (!anw) return zurueck();
+  const mik = $('#k-mik'), feld = $('#k-text'), hinweis = $('#k-hinweis');
+  const zeige = t => { hinweis.hidden = !t; hinweis.textContent = t || ''; };
+  let laeuftUebernahme = false, nachStopp = false, notfall = null;
+  // Aufnahme beenden, ohne dass danach noch Text oder ein Ende-Ereignis ankommt
+  const anhalten = () => { if (!erkennung) return; const r = erkennung; erkennung = null; r.onresult = null; r.onend = null; r.onerror = null; try { r.stop(); } catch {} mik.classList.remove('laeuft'); };
+  const uebernehmen = async () => {
+    if (laeuftUebernahme) return;
+    clearTimeout(notfall); nachStopp = false;
+    const anw = feld.value.trim(); if (!anw) return zurueck();
     if (!kiBereit()) { toast('Für Korrekturen bitte am Server anmelden.'); return; }
+    laeuftUebernahme = true;
+    anhalten();
+    mik.classList.remove('laeuft'); mik.disabled = true; feld.disabled = true; zeige('Entwurf wird geändert …');
     $('#k-ok').disabled = true; $('#k-ok').innerHTML = '<span class="denkt" style="padding:0"><i></i></span>';
-    try { x.text = await ueberarbeiten(S.einst, daten(), x, anw, e); x.korrekturen = [...(x.korrekturen || []), anw]; await speichern('eingang', e); }
+    try { x.text = await ueberarbeiten(S.einst, daten(), x, anw, e); x.korrekturen = [...(x.korrekturen || []), anw]; await speichern('eingang', e); toast('Entwurf geändert.'); }
     catch (err) { toast(fehlerText(err), 5000); }
     zurueck();
   };
+  const ohneSprache = t => { zeige(t); feld.focus(); };
+  const los = () => {
+    if (laeuftUebernahme) return;
+    // Zweites Antippen: Aufnahme beenden und das Gesprochene direkt übernehmen
+    if (erkennung) {
+      nachStopp = true; zeige('Wird übernommen …');
+      try { erkennung.stop(); } catch {}
+      // Falls das Gerät das Ende nicht meldet: trotzdem übernehmen
+      notfall = setTimeout(uebernehmen, 1500);
+      return;
+    }
+    erkennung = spracheStarten({
+      beiText: t => { feld.value = t; },
+      beiEnde: () => {
+        erkennung = null; mik.classList.remove('laeuft');
+        if (nachStopp) uebernehmen();
+        else if (!laeuftUebernahme) zeige(feld.value.trim() ? 'Aufnahme beendet. Mikrofon antippen zum Weitersprechen oder „Übernehmen“.' : '');
+      },
+      beiFehler: () => { erkennung = null; mik.classList.remove('laeuft'); if (nachStopp) return uebernehmen(); ohneSprache('Nutze das Mikrofon der iPhone-Tastatur.'); },
+    });
+    if (erkennung) { mik.classList.add('laeuft'); zeige('Sprich deine Änderung. Zum Beenden Mikrofon antippen, dann wird sie sofort übernommen.'); }
+    else ohneSprache('Nutze das Mikrofon der iPhone-Tastatur.');
+  };
+  mik.onclick = los; los();
+  // Wer ins Feld tippt, schreibt selbst: Aufnahme anhalten, ohne zu übernehmen
+  feld.addEventListener('focus', () => { if (erkennung && !nachStopp) { anhalten(); zeige(''); } });
+  $('#k-ab').onclick = () => { clearTimeout(notfall); anhalten(); zurueck(); };
+  $('#k-ok').onclick = uebernehmen;
 }
 
 // Serverfähigkeiten auffrischen (WhatsApp, Unipile, Server-Stimme); still: ohne Neuzeichnen (z.B. aus den Einstellungen)
