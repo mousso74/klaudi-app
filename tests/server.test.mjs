@@ -255,8 +255,11 @@ test('Gmail-Eingang: Skript mit geheimem Link, Mails und Mailbox-Aufnahmen lande
   const box = { id: '18c0def', von: 'FRITZ!Box', email: 'box@example.com', betreff: 'Nachricht von Max Muster (0170 7654321) für 089 123456', text: 'Neue Nachricht auf Anrufbeantworter 1.', zeit: new Date().toISOString(),
     anhaenge: [{ name: 'Sprachnachricht.wav', mime: 'application/octet-stream', daten: Buffer.from('RIFF....WAVE').toString('base64') }] };
   const unbekannt = { ...box, id: '18c0ghi', betreff: 'Nachricht von Unbekannt für 089 123456' };
-  let r = await fetch(W.url + pfad, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nachrichten: [mail, box, unbekannt] }) });
-  assert.equal(r.status, 200); assert.equal((await r.json()).neu, 3);
+  // Reply-To (Skript v4): Antworten sollen dorthin; gleiche Adresse wie From wird nicht doppelt gemerkt
+  const mitAntwortAn = { ...mail, id: '18c0rt1', antwortAn: '"Assistenz" <Assistenz@Example.com>', anhaenge: [] };
+  const gleichesAntwortAn = { ...mail, id: '18c0rt2', antwortAn: 'erika@example.com', anhaenge: [] };
+  let r = await fetch(W.url + pfad, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nachrichten: [mail, box, unbekannt, mitAntwortAn, gleichesAntwortAn] }) });
+  assert.equal(r.status, 200); assert.equal((await r.json()).neu, 5);
   // doppelt geschickt (Skript läuft überlappend): nichts Neues
   r = await fetch(W.url + pfad, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nachrichten: [mail] }) });
   assert.equal((await r.json()).neu, 0);
@@ -266,6 +269,9 @@ test('Gmail-Eingang: Skript mit geheimem Link, Mails und Mailbox-Aufnahmen lande
   assert.equal(m.kanal, 'mail'); assert.equal(m.email, 'erika@example.com'); assert.equal(m.roh, true); assert.equal(m.status, 'neu');
   assert.equal(m.text, 'Betreff: Abnahme Elektro\n\nHallo, Abnahme Freitag?');
   assert.equal(m.cc, 'chef@example.com');
+  assert.equal(m.antwortAn, undefined);
+  assert.equal(ae.find(z => z.id === 'gm_18c0rt1').obj.antwortAn, 'assistenz@example.com');
+  assert.equal(ae.find(z => z.id === 'gm_18c0rt2').obj.antwortAn, undefined);
   assert.equal(m.fotos.length, 1); assert.match(m.fotos[0], /^data:image\/jpeg;base64,/);
   const b = ae.find(z => z.id === 'gm_18c0def').obj;
   assert.equal(b.kanal, 'tel'); assert.equal(b.tel, '+491707654321'); assert.equal(b.von, '+491707654321');
@@ -273,7 +279,7 @@ test('Gmail-Eingang: Skript mit geheimem Link, Mails und Mailbox-Aufnahmen lande
   const u = ae.find(z => z.id === 'gm_18c0ghi').obj;
   assert.equal(u.tel, ''); assert.equal(u.von, 'Mailbox'); assert.equal(u.kanal, 'tel');
   // selbst gesendet (Skript v3): ausgehend, Kontakt ist der erste Empfänger
-  assert.match(skript, /in:sent/); assert.match(skript, /const VERSION = 3/); assert.match(skript, /getAliases/); assert.match(skript, /isDraft/);
+  assert.match(skript, /in:sent/); assert.match(skript, /const VERSION = 4/); assert.match(skript, /getReplyTo\(\)/); assert.match(skript, /getAliases/); assert.match(skript, /isDraft/);
   const gesendet = { id: '18c0aus', aus: true, von: 'Test Nutzer', email: 'ich@example.com', an: '"Erika Elektro" <Erika@Example.com>, buero@example.com', betreff: 'Re: Abnahme Elektro', text: 'Freitag 10 Uhr passt.', zeit: new Date().toISOString(), anhaenge: [] };
   r = await fetch(W.url + pfad, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ v: 3, nachrichten: [gesendet] }) });
   assert.equal((await r.json()).neu, 1);
