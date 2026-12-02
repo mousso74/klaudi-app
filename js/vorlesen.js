@@ -30,11 +30,11 @@ export function nachrichtText(e, d, { entwurf = true, heute = new Date(), wann =
   return `${kopf}${wann ? ', ' + wannGesprochen(e.zeit, heute) : ''}. ${punktEnde(inhalt)}${offen ? ` Vorschlag für die Antwort an ${offen.empfaenger}: ${punktEnde(offen.text)}` : ''}`;
 }
 
-export function standText(p) {
+export function standText(p, heute = new Date()) {
   const st = p?.stand;
   if (!st?.punkte?.length) return `Für ${p?.name || 'dieses Projekt'} gibt es noch keinen Stand.`;
   const themen = [...new Set(st.punkte.map(x => x.thema))];
-  return `Stand ${p.name}${st.zeit ? ', ' + wannGesprochen(st.zeit) : ''}. ` + themen.map(t => `${t}: ${st.punkte.filter(x => x.thema === t).map(x => punktEnde(x.text)).join(' ')}`).join(' ');
+  return `Stand ${p.name}${st.zeit ? ', ' + wannGesprochen(st.zeit, heute) : ''}. ` + themen.map(t => `${t}: ${st.punkte.filter(x => x.thema === t).map(x => punktEnde(x.text)).join(' ')}`).join(' ');
 }
 
 export function aufgabeText(a, d) {
@@ -103,7 +103,7 @@ export function lesenBefehl(gesagt, d, { gesetzt = '', heute = new Date() } = {}
     : hat(/ (nachricht|nachrichten|whatsapp|mail|e mail|email|mails|sprachnachricht|mailbox|neues|neu|eingang|eingange|eingaenge) /) || k ? 'nachrichten' : p ? 'stand' : '';
   if (!typ) return { unklar: true };
 
-  if (typ === 'stand') return p ? { titel: 'Stand ' + p.name, text: standText(p) } : { unklar: true };
+  if (typ === 'stand') return p ? { titel: 'Stand ' + p.name, text: standText(p, heute) } : { unklar: true };
   if (typ === 'vermerke') return p ? { titel: 'Vermerke ' + p.name, text: vermerkeText(p) } : { unklar: true };
   if (typ === 'aufgaben') {
     const liste = d.aufgaben.filter(a => !a.erledigt && (!p || a.projektId === p.id)).sort((a, b) => (a.faellig || '9').localeCompare(b.faellig || '9')).slice(0, 10);
@@ -143,7 +143,7 @@ export function lesenBefehl(gesagt, d, { gesetzt = '', heute = new Date() } = {}
 export function lesenAusAuswahl(x, d, { heute = new Date() } = {}) {
   if (!x) return null;
   const p = d.projekte.find(y => y.id === x.projekt_id) || null;
-  if (x.was === 'stand' && p) return { titel: 'Stand ' + p.name, text: standText(p) };
+  if (x.was === 'stand' && p) return { titel: 'Stand ' + p.name, text: standText(p, heute) };
   if (x.was === 'vermerke' && p) return { titel: 'Vermerke ' + p.name, text: vermerkeText(p) };
   if (x.was === 'aufgaben') return { titel: 'Aufgaben' + (p ? ' ' + p.name : ''), text: aufgabenText(d.aufgaben.filter(a => !a.erledigt && (!p || a.projektId === p.id)).slice(0, 10), { projekt: p, d }) };
   if (x.was === 'termine') {
