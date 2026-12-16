@@ -279,7 +279,7 @@ test('Gmail-Eingang: Skript mit geheimem Link, Mails und Mailbox-Aufnahmen lande
   const u = ae.find(z => z.id === 'gm_18c0ghi').obj;
   assert.equal(u.tel, ''); assert.equal(u.von, 'Mailbox'); assert.equal(u.kanal, 'tel');
   // selbst gesendet (Skript v3): ausgehend, Kontakt ist der erste Empfänger
-  assert.match(skript, /in:sent/); assert.match(skript, /const VERSION = 4/); assert.match(skript, /getReplyTo\(\)/); assert.match(skript, /getAliases/); assert.match(skript, /isDraft/);
+  assert.match(skript, /in:sent/); assert.match(skript, /const VERSION = 5/); assert.match(skript, /getReplyTo\(\)/); assert.match(skript, /getAliases/); assert.match(skript, /isDraft/);
   const gesendet = { id: '18c0aus', aus: true, von: 'Test Nutzer', email: 'ich@example.com', an: '"Erika Elektro" <Erika@Example.com>, buero@example.com', betreff: 'Re: Abnahme Elektro', text: 'Freitag 10 Uhr passt.', zeit: new Date().toISOString(), anhaenge: [] };
   r = await fetch(W.url + pfad, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ v: 3, nachrichten: [gesendet] }) });
   assert.equal((await r.json()).neu, 1);

@@ -1,7 +1,7 @@
 import { db, einstellungen, einstellungenSpeichern, neueId, exportieren, importieren } from './db.js';
 import { ordnen, ueberarbeiten, sprechen, schluesselTesten, vergleichen, fehlerText, standFortschreiben, STANDARD_MODELL, STANDARD_STIL } from './ki.js';
 import { MODELLE, ANBIETER, AUFGABEN, anbieterVon, modellName } from './anbieter.js';
-import { regelZuordnung, ausgehendZuordnung, zone, treffer, e164, kollisionen, kontaktVorschlaege, gleicheNummer, nummernVon, adressenVon, hatNummer, hatAdresse, antwortAdresse, doppelteFinden, zielVonPaar, kontakteVereinen, kurznamen, kurznamenVorschlag, beteiligteEinmalig, kontaktDatenImText } from './rechnen.js';
+import { regelZuordnung, ausgehendZuordnung, eigeneAntwort, zone, treffer, e164, kollisionen, kontaktVorschlaege, gleicheNummer, nummernVon, adressenVon, hatNummer, hatAdresse, antwortAdresse, doppelteFinden, zielVonPaar, kontakteVereinen, kurznamen, kurznamenVorschlag, beteiligteEinmalig, kontaktDatenImText } from './rechnen.js';
 import { standVeraltet, zaehltFuerStand, STAND_THEMEN } from './stand.js';
 import { esc, KANAELE, ROLLEN, kuerzel, zeitKurz, isoTag, langDatum, wt, terminStart, sendeLink, bildVerkleinern, ics, dateiTeilenOderLaden, spracheStarten, vorlesen as vorlesenRoh, vorlesenServer, vorlesenStopp, vorlesenPause, vorlesenWeiter, vorleseZustand, audioEntsperren, liestVor, vorleseStatus, deutscheStimmen, stimmenLaden, stimmQualitaet, stimmName } from './hilfen.js';
 import { demoDaten } from './demo.js';
@@ -12,7 +12,7 @@ import { vormerken, allesVormerken, anmelden, abgleichen, nehmen, lokalBehalten 
 import { SERVER } from './config.js';
 import { kostenRechnen, kostenCsv, kostenEinstellungen, euro, STANDARD as KOSTEN_STANDARD, PREISE_STAND } from './kosten.js';
 
-const APP_VERSION = '1.15.2';
+const APP_VERSION = '1.16.0';
 const $ = s => document.querySelector(s);
 // Vorlesen mit der in den Einstellungen gewählten Stimme und dem Tempo dieses Geräts
 // Vorlesen: Server-Stimme (KugelAudio „Tanja“), wenn eingerichtet und gewählt; sonst oder bei Fehler die Stimme des Geräts
@@ -800,7 +800,7 @@ function zeigeEingang(id) {
         h += `<div class="karte" style="margin-bottom:8px"><p class="kk">${esc(ziel)}</p><b class="kt">${esc(x.empfaenger || k?.name || '')}</b>
           ${x.kanal === 'mail' && x.betreff ? `<div class="kz"><span>Betreff</span><b>${esc(x.betreff)}</b></div>` : ''}
           <div class="entwurf" id="ew-${i}">${esc(x.text)}</div>
-          ${x.gesendet ? `<p class="erledigt">${ic('i-haken')}${x.kanal === 'tel' ? 'Angerufen' : 'Freigegeben'} ${zeitKurz(x.gesendet)}</p>` : `
+          ${x.gesendet ? `<p class="erledigt">${ic('i-haken')}${x.extern ? 'Schon selbst beantwortet' : x.kanal === 'tel' ? 'Angerufen' : 'Freigegeben'} ${zeitKurz(x.gesendet)}</p>` : `
           <div class="knoepfe"><button class="knopf" data-a="ew-bearbeiten" data-i="${i}">Bearbeiten</button><button class="knopf" data-a="ew-sprechen" data-i="${i}">${ic('i-mic')}Ändern</button></div>
           <div class="knoepfe"><button class="knopf ja" data-a="ew-senden" data-i="${i}">${x.kanal === 'tel' ? ic('i-tel') + 'Anrufen' : (x.kanal === 'wa' && waDirekt() && k?.tel ? 'Senden' : 'Bestätigen & öffnen')}</button></div>`}
         </div>`;
@@ -1039,14 +1039,16 @@ async function schnellBestaetigen(id) {
 }
 
 async function einordnen(e) {
-  if (!kiBereit()) return;
+  const vorab = !!(e.vorab && e.vorlage); // Der Server hat die Vorlage schon erstellt: keine eigene KI-Anfrage
+  if (!kiBereit() && !vorab) return;
   if (gesperrt(e)) { await entfernen('eingang', e.id); render(); return; }
   // Hybrid nach aisisto: erst feste Regeln (Nummer, Adresse, frühere Entscheidung), dann Claude
   e.regel = regelZuordnung(e, daten());
   if (!e.kontaktId && e.regel.kontaktId) { e.kontaktId = e.regel.kontaktId; e.von = kontakt(e.kontaktId)?.name || e.von; }
   S.laeuft.add(e.id); render();
   try {
-    const v = e.vorlage = await ordnen(S.einst, daten(), e);
+    const v = e.vorlage = vorab ? e.vorlage : await ordnen(S.einst, daten(), e);
+    delete e.vorab;
     e.fehler = '';
     if (!e.kontaktId && v.kontakt_id && kontakt(v.kontakt_id)) e.kontaktId = v.kontakt_id;
     const pid = e.projektId || e.regel.projektId || (projekt(v.projekt_id) ? v.projekt_id : '');
@@ -1078,8 +1080,31 @@ async function einordnen(e) {
   }
   S.laeuft.delete(e.id);
   await speichern('eingang', e);
+  if (!e.fehler) await schonBeantwortet(e).catch(() => {});
   render();
   if ($('#blatt').dataset.eingang === e.id && !$('#blatt').hidden) zeigeEingang(e.id);
+}
+
+// Hat der Chef schon selbst geantwortet (Gmail „Gesendet“, WhatsApp vom Handy), sind die Entwürfe überholt:
+// als erledigt markieren; bleibt sonst nichts zu bestätigen (keine Termine/Aufgaben), wird der Vorgang abgelegt.
+async function schonBeantwortet(e) {
+  if (!e?.vorlage || !['vorgelegt', 'frage'].includes(e.status)) return false;
+  const offeneE = (e.vorlage.entwuerfe || []).filter(x => !x.gesendet && x.kanal !== 'tel');
+  if (!offeneE.length) return false;
+  const a = eigeneAntwort(e, S.eingang);
+  if (!a) return false;
+  for (const x of offeneE) { x.gesendet = a.zeit; x.extern = a.id; }
+  e.beantwortet = { id: a.id, zeit: a.zeit, kanal: a.kanal };
+  const rest = (e.vorlage.entwuerfe || []).some(x => !x.gesendet) || (e.vorlage.termine || []).length || (e.vorlage.aufgaben || []).length || (e.vorlage.aufgaben_erledigt || []).length;
+  if (!rest && e.status === 'vorgelegt' && e.projektId) await ablegen(e, { gelesen: true });
+  else await speichern('eingang', e);
+  return true;
+}
+async function beantworteteSchliessen() {
+  let n = 0;
+  for (const e of offen()) if (await schonBeantwortet(e).catch(() => false)) n++;
+  if (n && $('#blatt').hidden) render();
+  return n;
 }
 
 // Rückfrage beantworten: Projekt gewählt
@@ -1685,7 +1710,8 @@ async function synchronisieren(laut = false) {
       if (r.empfangen && $('#blatt').hidden) render(); else if (r.empfangen) { zeichneZahl(); }
       if (laut) toast(r.empfangen || r.hochgeladen ? `Abgeglichen (${r.hochgeladen} hoch, ${r.empfangen} runter).` : 'Alles aktuell.');
       await ausgehendeEinordnen().catch(() => {});
-      if (kiBereit()) neueNachrichtenEinordnen().catch(() => {});
+      await beantworteteSchliessen().catch(() => {});
+      if (kiBereit() || S.eingang.some(e => e.vorab)) neueNachrichtenEinordnen().catch(() => {});
     } catch (err) {
       if (err.abgemeldet) { S.einst = await einstellungenSpeichern({ ...S.einst, token: '' }); anmeldeBlatt(); }
       else if (laut) toast(err.message, 4000);
@@ -1703,19 +1729,26 @@ async function worker(pfad, opt = {}) {
   return r.json();
 }
 const fremdGenommen = new Set();
+// Vom Server schon ausgewertete Nachrichten (vorab) gehen sofort ohne KI; der Rest höchstens 2 gleichzeitig,
+// damit nach ein paar Tagen ohne App nicht 50 Anfragen auf einmal losgehen (und ab der dritten scheitern).
+const KI_PARALLEL = 2;
 async function neueNachrichtenEinordnen() {
-  const neu = S.eingang.filter(e => e.roh && e.richtung !== 'aus' && e.status === 'neu' && !S.laeuft.has(e.id) && !fremdGenommen.has(e.id));
+  const neu = S.eingang.filter(e => e.roh && e.richtung !== 'aus' && e.status === 'neu' && !S.laeuft.has(e.id) && (!fremdGenommen.has(e.id) || e.vorab))
+    .sort((a, b) => (b.vorab ? 1 : 0) - (a.vorab ? 1 : 0) || b.zeit.localeCompare(a.zeit));
   if (!neu.length) return;
-  let meine = 0;
+  const meine = [];
   for (const e of neu) {
     if (!(await nehmen(S.einst, e.id).catch(() => false))) { fremdGenommen.add(e.id); continue; }
+    fremdGenommen.delete(e.id);
     if (gesperrt(e)) { await entfernen('eingang', e.id); continue; }
     e.roh = false;
     await speichern('eingang', e);
-    meine++;
-    einordnen(e);
+    meine.push(e);
   }
-  if (meine) toast(`${meine} neue Nachricht${meine > 1 ? 'en' : ''}.`);
+  if (meine.length) toast(`${meine.length} neue Nachricht${meine.length > 1 ? 'en' : ''}.`);
+  const sofort = meine.filter(e => e.vorab && e.vorlage), mitKi = meine.filter(e => !(e.vorab && e.vorlage));
+  for (const e of sofort) await einordnen(e);
+  for (let i = 0; i < mitKi.length; i += KI_PARALLEL) await Promise.all(mitKi.slice(i, i + KI_PARALLEL).map(einordnen));
 }
 // Das iPhone startet die App vom Home-Bildschirm oft nicht neu, sondern holt sie nur nach vorn: dann auch die Serverfähigkeiten auffrischen
 // Antippen sichtbar machen: auf dem iPhone ist :active nur einen Augenblick zu sehen, deshalb kurz .gedrueckt halten
@@ -1887,7 +1920,7 @@ function verbZeichnen() {
     k.an ? kn('kal-abo', 'Abo-Link') + kn('verb-trennen', 'Trennen', 'kalender') : kn('kal-abo', 'Verbinden'));
   h += zeile('gmail', g.an, g.an ? (g.zuletzt ? `Skript hat sich zuletzt gemeldet: ${wann(g.zuletzt)}.` : 'Das Skript hat sich noch nicht gemeldet.') : VERB.gmail.zweck,
     g.an ? kn('gmail', 'Skript') + kn('verb-trennen', 'Trennen', 'gmail') : kn('gmail', 'Verbinden'),
-    g.skriptAlt ? 'Es gibt eine neue Fassung des Skripts: Sie nimmt auch deine gesendeten Mails mit. Bitte über „Skript“ einmal neu einfügen und „einrichten“ ausführen.' : '');
+    g.skriptAlt ? 'Es gibt eine neue Fassung des Skripts: Sie lässt Versand- und Buchungsbenachrichtigungen weg und holt Verteiler-Mails (Gmail „Foren“) von bekannten Absendern. Bitte über „Skript“ einmal neu einfügen und „einrichten“ ausführen.' : '');
   h += zeile('unipile', u.an, !u.eingerichtet ? 'Auf dem Server nicht eingerichtet (UNIPILE_KEY, UNIPILE_ACCOUNT_ID).' : u.an ? (u.zuletzt ? `Letzte Nachricht über Unipile: ${wann(u.zuletzt)}.` : 'Noch keine Nachricht über Unipile.') : VERB.unipile.zweck,
     !u.eingerichtet ? '' : u.an ? kn('verb-trennen', 'Trennen', 'unipile') : kn('unipile', 'Verbinden'));
   const nr = tw.nummern, unsere = (nr || []).filter(n => n.klaudi).map(n => n.nummer);

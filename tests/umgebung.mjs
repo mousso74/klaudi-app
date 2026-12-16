@@ -42,6 +42,8 @@ export async function attrappe() {
       a.chat.push({ url: req.url, headers: req.headers, body: b, anbieter: kimi ? 'kimi' : 'openai' });
       if (req.headers.authorization !== 'Bearer ' + (kimi ? 'kimi-key' : OPENAI_KEY)) return send(401, { error: { message: 'Incorrect API key', type: 'invalid_request_error' } });
       const f = a.chatFehler?.(b); if (f) return send(f[0], f[1]);
+      // a.chatPause: Antwort verzögern, a.chatMax: wie viele Anfragen höchstens gleichzeitig liefen
+      if (a.chatPause) { a.chatLaeuft = (a.chatLaeuft || 0) + 1; a.chatMax = Math.max(a.chatMax || 0, a.chatLaeuft); await new Promise(r => setTimeout(r, a.chatPause)); a.chatLaeuft--; }
       const inhalt = a.chatAntwort ? a.chatAntwort(b) : { ok: true };
       return send(200, { id: 'chatcmpl-test', object: 'chat.completion', model: b.model, choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: typeof inhalt === 'string' ? inhalt : JSON.stringify(inhalt) } }],
         usage: a.chatUsage || { prompt_tokens: 1000, completion_tokens: 200, total_tokens: 1200, prompt_tokens_details: { cached_tokens: 400 } } });
@@ -49,6 +51,7 @@ export async function attrappe() {
     if (req.url.startsWith('/v1/messages')) {
       const b = JSON.parse(body || '{}');
       a.claude.push({ url: req.url, headers: req.headers, body: b });
+      if (a.claudePause) { a.claudeLaeuft = (a.claudeLaeuft || 0) + 1; a.claudeMax = Math.max(a.claudeMax || 0, a.claudeLaeuft); await new Promise(r => setTimeout(r, a.claudePause)); a.claudeLaeuft--; }
       const inhalt = a.claudeAntwort ? a.claudeAntwort(b) : { ok: true };
       return send(200, { id: 'msg_test', type: 'message', role: 'assistant', model: b.model, stop_reason: 'end_turn', content: [{ type: 'text', text: typeof inhalt === 'string' ? inhalt : JSON.stringify(inhalt) }], usage: a.claudeUsage || { input_tokens: 1, output_tokens: 1 } });
     }
@@ -95,8 +98,8 @@ export async function attrappe() {
 export async function worker(vars = {}) {
   const port = await freierPort();
   const persist = fs.mkdtempSync(path.join(os.tmpdir(), 'klaudi-d1-'));
-  const args = ['wrangler', 'dev', '--local', '--port', String(port), '--ip', '127.0.0.1', '--persist-to', persist, '--show-interactive-dev-session=false', '--log-level', 'warn', '--test-scheduled',
-    ...Object.entries({ LANGSAM: '0', ...vars }).flatMap(([k, v]) => ['--var', `${k}:${v}`])];
+  const args = ['wrangler', 'dev', '--local', '--port', String(port), '--ip', '127.0.0.1', '--persist-to', persist, '--show-interactive-dev-session=false', '--log-level', process.env.WLOG || 'warn', '--test-scheduled',
+    ...Object.entries({ LANGSAM: '0', VORAB: '0', ...vars }).flatMap(([k, v]) => ['--var', `${k}:${v}`])];
   const kind = spawn('npx', args, { cwd: path.join(WURZEL, 'server'), env: { ...process.env, WRANGLER_SEND_METRICS: 'false', CI: '1' }, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
   let log = '';
   kind.stdout.on('data', d => log += d); kind.stderr.on('data', d => log += d);

@@ -5,9 +5,9 @@ workers_dev = true
 # Im Cloudflare-Dashboard gesetzte Variablen beim Deploy nicht löschen (z.B. KUGEL_API_KEY, falls dort als Text statt als Secret eingetragen)
 keep_vars = true
 
-# Stündlich den Projektstand fortschreiben
+# Alle 5 Minuten neue Nachrichten auswerten, stündlich (:23) den Projektstand fortschreiben
 [triggers]
-crons = ["23 * * * *"]
+crons = ["*/5 * * * *", "23 * * * *"]
 
 [vars]
 GRAPH_VERSION = "v23.0"
