@@ -260,3 +260,37 @@ test('Antwort auf Mail: geht an die Absenderadresse der Mail (Reply-To vor From)
   // WhatsApp-Entwurf: keine Adresse
   assert.equal(antwortAdresse(e, { kanal: 'wa', kontakt_id: 'k1' }, k), '');
 });
+
+test('Schon selbst beantwortet (1.16): eigene Antwort danach an denselben Kontakt, nicht aus klaudi, nicht anderes Projekt, höchstens 7 Tage', async () => {
+  const { eigeneAntwort } = await import('../js/rechnen.js');
+  const h = n => new Date(Date.UTC(2026, 11, 14, 8) + n * 3600e3).toISOString();
+  const e = { id: 'e1', richtung: 'ein', kanal: 'mail', kontaktId: 'k1', email: 'max@example.org', projektId: 'p1', zeit: h(0) };
+  const aus = (id, x) => ({ id, richtung: 'aus', kanal: 'mail', kontaktId: 'k1', projektId: 'p1', zeit: h(2), ...x });
+  assert.equal(eigeneAntwort(e, [e, aus('a1')])?.id, 'a1');
+  assert.equal(eigeneAntwort(e, [e, aus('a0', { zeit: h(-1) })]), null, 'vorher geschrieben zählt nicht');
+  assert.equal(eigeneAntwort(e, [e, aus('a2', { ausKlaudi: true })]), null, 'aus klaudi gesendet: läuft über den Entwurf');
+  assert.equal(eigeneAntwort(e, [e, aus('a3', { projektId: 'p2' })]), null, 'anderes Projekt');
+  assert.equal(eigeneAntwort(e, [e, aus('a4', { zeit: h(24 * 8) })]), null, 'nach mehr als 7 Tagen');
+  assert.equal(eigeneAntwort(e, [e, aus('a5', { kontaktId: 'k2' })]), null, 'anderer Kontakt');
+  assert.equal(eigeneAntwort(e, [e, aus('a6', { kontaktId: '', email: 'Max@Example.org', projektId: '' })])?.id, 'a6', 'gleiche Adresse, noch ohne Kontakt');
+  const wa = { id: 'w1', richtung: 'ein', kanal: 'wa', kontaktId: '', tel: '+49 170 1234567', zeit: h(0) };
+  assert.equal(eigeneAntwort(wa, [wa, { id: 'w2', richtung: 'aus', kanal: 'wa', tel: '01701234567', zeit: h(1) }])?.id, 'w2', 'gleiche Nummer');
+  assert.equal(eigeneAntwort({ ...e, richtung: 'aus' }, [aus('a1')]), null);
+  // Mails: Betreff muss passen (Re:/AW: zählen nicht)
+  const m = { ...e, text: 'Betreff: Fugenfarbe Bad\n\nWelche Farbe?' };
+  assert.equal(eigeneAntwort(m, [m, aus('r1', { text: 'Betreff: AW: Re: Fugenfarbe Bad\n\nGrau.' })])?.id, 'r1');
+  assert.equal(eigeneAntwort(m, [m, aus('r2', { text: 'Betreff: Rechnung 12\n\nBitte zahlen.' })]), null, 'andere Mail an denselben Kontakt');
+  // die früheste Antwort zählt
+  assert.equal(eigeneAntwort(e, [aus('spaet', { zeit: h(5) }), e, aus('frueh', { zeit: h(1) })])?.id, 'frueh');
+});
+
+test('Gesperrte Absender: Nummer, Adresse oder Name ohne beides', async () => {
+  const { istGesperrt } = await import('../js/rechnen.js');
+  const g = [{ tel: '0170 1112223' }, { email: 'Werbung@Example.org' }, { name: 'Gruppe Bau' }];
+  assert.equal(istGesperrt({ tel: '+491701112223' }, g), true);
+  assert.equal(istGesperrt({ email: 'werbung@example.org' }, g), true);
+  assert.equal(istGesperrt({ von: 'Gruppe Bau' }, g), true);
+  assert.equal(istGesperrt({ von: 'Gruppe Bau', tel: '+4917099' }, g), false);
+  assert.equal(istGesperrt({ email: 'x@example.org' }, g), false);
+  assert.equal(istGesperrt({ email: 'x@example.org' }, undefined), false);
+});

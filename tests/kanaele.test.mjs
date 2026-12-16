@@ -229,15 +229,17 @@ test('Verbindungen: Status je Anbindung, Trennen und wieder Verbinden (Kalender,
 
   // Gmail: Skript v2 meldet sich, altes Skript wird erkannt, nach dem Trennen 410 → Skript schaltet sich ab
   const { skript } = (await json('/api/mailskript', { token: t })).d;
-  assert.match(skript, /const VERSION = 4;/); assert.match(skript, /code === 404 \|\| code === 410/); assert.match(skript, /deleteTrigger/);
+  assert.match(skript, /const VERSION = 5;/); assert.match(skript, /code === 404 \|\| code === 410/); assert.match(skript, /deleteTrigger/);
   new Function(skript.replace(/^const /gm, 'var '));
   const ziel = skript.match(/const KLAUDI = '([^']+)'/)[1];
   const mail = b => fetch(ziel, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) });
   assert.equal((await mail({ v: 2, nachrichten: [] })).status, 200);
   assert.equal((await status()).gmail.skriptAlt, true, 'Fassung 2 nimmt gesendete Mails nicht mit');
-  assert.equal((await mail({ v: 3, nachrichten: [] })).status, 200);
+  assert.equal((await mail({ v: 4, nachrichten: [] })).status, 200);
+  assert.equal((await status()).gmail.skriptAlt, true, 'Fassung 4 kennt den Filter für Updates/Foren nicht');
+  assert.equal((await mail({ v: 5, nachrichten: [] })).status, 200);
   v = await status();
-  assert.equal(v.gmail.an, true); assert.ok(v.gmail.zuletzt > Date.now() - 60000); assert.equal(v.gmail.skriptAlt, false); assert.equal(v.gmail.skriptVersion, 3);
+  assert.equal(v.gmail.an, true); assert.ok(v.gmail.zuletzt > Date.now() - 60000); assert.equal(v.gmail.skriptAlt, false); assert.equal(v.gmail.skriptVersion, 5);
   assert.equal((await mail({ nachrichten: [] })).status, 200);
   assert.equal((await status()).gmail.skriptAlt, true, 'Skript ohne Version gilt als alt');
   r = await json('/api/trennen', { token: t, body: { art: 'gmail' } });

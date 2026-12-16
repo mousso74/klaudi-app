@@ -317,3 +317,28 @@ export function ausgehendZuordnung(e, { projekte, kontakte, eingang = [] }) {
   }
   return r;
 }
+
+// Gesperrte Absender (Einstellungen → „Absender ausgeschlossen“): gleiche Nummer, Adresse oder – ohne beides – gleicher Name
+export function istGesperrt(e, gesperrt = []) {
+  return (gesperrt || []).some(g => (g.tel && e.tel && e164(g.tel) === e164(e.tel)) || (g.email && e.email && g.email.toLowerCase() === e.email.toLowerCase()) || (g.name && !e.tel && !e.email && g.name === e.von));
+}
+
+// Hat der Chef auf diesen Eingang schon selbst geantwortet (Gmail „Gesendet“, WhatsApp vom Handy)?
+// Gilt: eigene Nachricht an denselben Kontakt (bzw. dieselbe Nummer/Adresse), nach dem Eingang, höchstens 7 Tage später,
+// nicht aus klaudi heraus gesendet und nicht ausdrücklich zu einem anderen Projekt. Ergebnis: die Antwort oder null.
+// Bei Mails muss zusätzlich der Betreff passen (ohne „Re:“, „AW:“ …), sonst beantwortet eine Mail an Fritz nicht jede offene Mail von Fritz.
+const betreffVon = x => String(x.betreff || (/^Betreff: (.*)$/m.exec(x.text || '') || [])[1] || '').replace(/^\s*((re|aw|wg|fw|fwd|antw)\s*(\[\d+\])?\s*:\s*)+/i, '').trim().toLowerCase();
+export function eigeneAntwort(e, eingang = []) {
+  if (!e || e.richtung === 'aus') return null;
+  const ab = new Date(e.zeit).getTime();
+  const b = e.kanal === 'mail' ? betreffVon(e) : '';
+  const gleicherBetreff = x => !b || x.kanal !== 'mail' || !betreffVon(x) || betreffVon(x) === b;
+  const gleicherWeg = x => (e.kontaktId && x.kontaktId === e.kontaktId)
+    || (e.email && x.email && e.email.toLowerCase() === x.email.toLowerCase())
+    || (e.tel && x.tel && e164(e.tel) === e164(x.tel))
+    || (e.unipileChat && x.unipileChat === e.unipileChat);
+  return eingang.filter(x => x !== e && x.richtung === 'aus' && !x.ausKlaudi && x.bezug !== e.id && gleicherWeg(x) && gleicherBetreff(x)
+    && !(e.projektId && x.projektId && x.projektId !== e.projektId))
+    .filter(x => { const d = new Date(x.zeit).getTime() - ab; return d > 0 && d < 7 * 24 * 3600e3; })
+    .sort((a, b) => a.zeit.localeCompare(b.zeit))[0] || null;
+}

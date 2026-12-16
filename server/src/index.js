@@ -13,10 +13,13 @@
 //   optional Mailbox über Twilio: TWILIO_SID, TWILIO_TOKEN
 //   optional Vorlese-Stimme über KugelAudio (EU): KUGEL_API_KEY; Variablen KUGEL_STIMME (Voice-ID), KUGEL_MODELL
 // Variablen (wrangler.toml): GRAPH_VERSION, APP_ORIGIN. Bindung: DB (D1)
+// VORAB=0 schaltet das Auswerten auf dem Server ab (Tests, die nur die App-Auswertung prüfen)
 // Nur für Tests: ANTHROPIC_URL, OPENAI_URL, MOONSHOT_URL, GRAPH_URL (Ziel-Adressen), LANGSAM=0
 
 import { STAND_SCHEMA, standAnfrage, standAnwenden, standEintraege } from '../../js/stand.js';
-import { ANBIETER, anbieterVon, modellFuer, zuChat, ausChat, chatModelle, jsonAus } from '../../js/anbieter.js';
+import { ANBIETER, anbieterVon, modellFuer, zuChat, ausChat, chatModelle, jsonAus, STANDARD_MODELL } from '../../js/anbieter.js';
+import { ordnenAnfrage, ordnenNachbereiten } from '../../js/ordnen.js';
+import { regelZuordnung, istGesperrt, adressenVon, projekteImText, istAktiv } from '../../js/rechnen.js';
 
 const TAG = 24 * 60 * 60 * 1000;
 const SITZUNG_TAGE = 400;
@@ -48,9 +51,16 @@ async function schema(env) {
 }
 
 export default {
-  // Stündlich: Projektstand für Projekte mit neuen zugeordneten Nachrichten fortschreiben
-  async scheduled(ev, env, ctx) { ctx.waitUntil(standLauf(env).catch(err => console.log('Stand-Lauf:', err?.message || err))); },
-  async fetch(req, env) {
+  // Alle 5 Minuten: neue Nachrichten auswerten (Vorlage der KI). Stündlich (:23) zusätzlich den Projektstand fortschreiben.
+  async scheduled(ev, env, ctx) {
+    ctx.waitUntil((async () => {
+      await vorauswerten(env).catch(err => console.log('Vorauswerten:', err?.message || err));
+      if (ev.cron === STAND_CRON) await standLauf(env).catch(err => console.log('Stand-Lauf:', err?.message || err));
+    })());
+  },
+  async fetch(req, env, ctx) {
+    // Nach neuem Eingang gleich die ersten Nachrichten auswerten; der Rest folgt im 5-Minuten-Lauf
+    const gleichAuswerten = () => { if (ctx?.waitUntil) ctx.waitUntil(vorauswerten(env, { max: 2, sperre: false }).catch(err => console.log('Vorauswerten:', err?.message || err))); };
     const url = new URL(req.url);
     const herkunft = req.headers.get('Origin') || '';
     const erlaubt = !env.APP_ORIGIN || herkunft === env.APP_ORIGIN || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(herkunft);
@@ -84,6 +94,7 @@ export default {
         const namen = Object.fromEntries((v.contacts || []).map(c => [c.wa_id, c.profile?.name]));
         for (const m of v.messages || []) await nachrichtAblegen(env, m, namen[m.from]);
       }
+      gleichAuswerten();
       return new Response('ok');
     }
 
@@ -104,8 +115,13 @@ export default {
       if (!gleich(post[1], k)) return new Response('Nicht gefunden', { status: 404 });
       const { nachrichten = [], v = 1 } = await req.json().catch(() => ({}));
       await merke(env, 'mail_zuletzt', JSON.stringify({ t: Date.now(), v: Number(v) || 1 }));
-      let neu = 0;
-      for (const n of nachrichten.slice(0, 50)) if (await mailAblegen(env, n)) neu++;
+      let neu = 0, bekannt = null;
+      for (const n of nachrichten.slice(0, 50)) {
+        // Benachrichtigungen/Foren (Gmail-Kategorie, ab Skript v5) nur von bekannten Absendern oder mit Projektbezug
+        if (n?.kat && !n.aus) { bekannt ||= await bekannteAbsender(env); if (!mailBehalten(n, bekannt)) continue; }
+        if (await mailAblegen(env, n)) neu++;
+      }
+      if (neu) gleichAuswerten();
       return json({ ok: true, neu });
     }
 
@@ -119,7 +135,7 @@ export default {
       if (geheim && !(await unipileSignaturOk(roh, req.headers.get('unipile-signature'), geheim))) return new Response('Signatur ungültig', { status: 401 });
       let d = {}; try { d = JSON.parse(roh); } catch {}
       await merke(env, 'unipile_zuletzt', Date.now());
-      if (d.type === 'message.new' && d.payload && (!env.UNIPILE_ACCOUNT_ID || d.account_id === env.UNIPILE_ACCOUNT_ID)) { await unipileAblegen(env, d.account_id || env.UNIPILE_ACCOUNT_ID, d.payload); await zaehle(env, 'unipile', 'nachricht', 0); }
+      if (d.type === 'message.new' && d.payload && (!env.UNIPILE_ACCOUNT_ID || d.account_id === env.UNIPILE_ACCOUNT_ID)) { await unipileAblegen(env, d.account_id || env.UNIPILE_ACCOUNT_ID, d.payload); gleichAuswerten(); await zaehle(env, 'unipile', 'nachricht', 0); }
       return new Response('ok');
     }
 
@@ -145,7 +161,7 @@ export default {
       }
       if (url.pathname === '/twilio/ende') return xml('<Response><Hangup/></Response>');
       if (url.pathname === '/twilio/aufnahme') {
-        if (p.RecordingStatus === 'completed' && p.RecordingUrl) await twilioAblegen(env, p, url.searchParams.get('von') || '');
+        if (p.RecordingStatus === 'completed' && p.RecordingUrl) { await twilioAblegen(env, p, url.searchParams.get('von') || ''); gleichAuswerten(); }
         return new Response('ok');
       }
       return new Response('Unbekannt', { status: 404 });
@@ -574,6 +590,21 @@ async function mailAblegen(env, n) {
   return true;
 }
 
+// Für Gmail-Benachrichtigungen und -Foren: wer ist bekannt? Adressen und Firmen-Domains der Kontakte, aktive Projekte
+const FREEMAIL = /@(gmail|googlemail|web|gmx|t-online|yahoo|outlook|hotmail|icloud|me|mac|aol|freenet|posteo|mailbox|live|online)\./i;
+async function bekannteAbsender(env) {
+  const kontakte = await alleObj(env, 'kontakte'), projekte = (await alleObj(env, 'projekte')).filter(istAktiv);
+  const adressen = new Set(kontakte.flatMap(adressenVon));
+  const domains = new Set([...adressen].filter(a => !FREEMAIL.test(a)).map(a => a.split('@')[1]).filter(Boolean));
+  return { adressen, domains, projekte };
+}
+export function mailBehalten(n, { adressen, domains, projekte }) {
+  const email = String(n.email || '').toLowerCase();
+  if (adressen.has(email)) return true;
+  if (email && !FREEMAIL.test(email) && domains.has(email.split('@')[1])) return true;
+  return projekteImText(String(n.betreff || '') + '\n' + String(n.text || '').slice(0, 3000), projekte).length > 0;
+}
+
 // „Name <a@b.de>, c@d.de“ → [{ name, email }]
 export function adressen(s) {
   return String(s || '').split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/).map(t => t.trim()).filter(Boolean).map(t => {
@@ -588,8 +619,9 @@ export function mailSkript(ziel) {
   return `// klaudi: neue Mails aus deinem Posteingang und deine gesendeten Mails an klaudi schicken.
 // Einmal einrichten: Funktion „einrichten“ auswählen, Ausführen, Zugriff erlauben. Danach läuft es alle 5 Minuten.
 const KLAUDI = '${ziel}';
-const SUCHE = '{in:inbox in:sent} -category:promotions -category:social -category:forums';
-const VERSION = 4;
+// Werbung und Soziales nie; Benachrichtigungen und Foren werden markiert, klaudi behält sie nur von bekannten Absendern
+const SUCHE = '{in:inbox in:sent} -category:promotions -category:social';
+const VERSION = 5;
 
 function einrichten() {
   ScriptApp.getProjectTriggers().forEach(t => ScriptApp.deleteTrigger(t));
@@ -604,6 +636,8 @@ function abholen() {
   const jetzt = Math.floor(Date.now() / 1000);
   const ich = [Session.getActiveUser().getEmail()].concat(GmailApp.getAliases()).map(a => a.toLowerCase());
   const threads = GmailApp.search(SUCHE + ' after:' + (seit - 600), 0, 50);
+  const kat = {};
+  ['updates', 'forums'].forEach(k => GmailApp.search('category:' + k + ' after:' + (seit - 600), 0, 100).forEach(t => { kat[t.getId()] = k; }));
   let gemeldet = false;
   for (const th of threads) for (const m of th.getMessages()) {
     if (m.getDate().getTime() / 1000 < seit - 600 || m.isDraft()) continue;
@@ -613,6 +647,7 @@ function abholen() {
       .map(a => ({ name: a.getName(), mime: a.getContentType(), daten: Utilities.base64Encode(a.getBytes()) }));
     const n = { id: m.getId(), von: von.replace(/<[^>]+>/, '').replace(/"/g, '').trim(), email, cc: m.getCc(), betreff: m.getSubject(), text: m.getPlainBody().slice(0, 12000), zeit: m.getDate().toISOString(), anhaenge };
     if (aus) { n.aus = true; n.an = m.getTo(); } else if (m.getReplyTo()) n.antwortAn = m.getReplyTo();
+    if (!aus && kat[th.getId()]) n.kat = kat[th.getId()];
     if (!senden([n])) return;
     gemeldet = true;
   }
@@ -654,7 +689,7 @@ async function verbindungen(env, origin) {
   const nummern = twilioDa && !m.twilio_aus ? await twilioNummern(env, origin) : null;
   return {
     kalender: { an: !!m.kal, zuletzt: zahl(m.kal_zuletzt) },
-    gmail: { an: !!m.mail, zuletzt: mz?.t || null, skriptAlt: !!(m.mail && mz && mz.v < 3), skriptVersion: mz?.v || null },
+    gmail: { an: !!m.mail, zuletzt: mz?.t || null, skriptAlt: !!(m.mail && mz && mz.v < 5), skriptVersion: mz?.v || null },
     unipile: { eingerichtet: !!(env.UNIPILE_KEY && env.UNIPILE_ACCOUNT_ID), an: !!(env.UNIPILE_KEY && env.UNIPILE_ACCOUNT_ID && (m.unipile_an || m.unipile_secret)), zuletzt: zahl(m.unipile_zuletzt) },
     twilio: { eingerichtet: twilioDa, an: twilioDa && !m.twilio_aus, zuletzt: zahl(m.twilio_zuletzt), nummern: nummern && nummern.map(({ nummer, klaudi }) => ({ nummer, klaudi })) },
   };
@@ -870,6 +905,81 @@ export function nummer(tel) {
   let n = String(tel || '').replace(/[^\d+]/g, '');
   if (n.startsWith('+')) n = n.slice(1); else if (n.startsWith('00')) n = n.slice(2); else if (n.startsWith('0')) n = '49' + n.slice(1);
   return n;
+}
+
+// ---------- Neue Nachrichten auf dem Server auswerten ----------
+// Die KI-Vorlage (Projekt, Kontakt, Entwürfe, Termine, Aufgaben) entsteht hier, sobald eine Nachricht eintrifft.
+// Entschieden und abgelegt wird weiter in der App: sie übernimmt die fertige Vorlage ohne eigene KI-Anfrage (vorab).
+// Höchstens 2 Anfragen gleichzeitig; fällt das gewählte Modell aus, springt Claude ein. Nach 3 Fehlversuchen bleibt die Nachricht für die App.
+const STAND_CRON = '23 * * * *';
+const VORAB_PARALLEL = 2;
+// Deutsche Uhrzeit für „heute“ im Auftrag (der Server rechnet in UTC)
+function deutscheZeit(d = new Date()) {
+  const t = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).formatToParts(d).map(x => [x.type, x.value]));
+  return new Date(Number(t.year), Number(t.month) - 1, Number(t.day), Number(t.hour), Number(t.minute), Number(t.second));
+}
+export const vorabOffen = e => e && e.richtung !== 'aus' && e.roh && (e.status || 'neu') === 'neu' && !e.vorab && !e.vorlage && e.kanal !== 'memo';
+export async function vorauswerten(env, { max = 30, sperre = true } = {}) {
+  const da = kiDa(env);
+  if (env.VORAB === '0' || !Object.values(da).some(Boolean)) return { ausgewertet: 0 };
+  await schema(env);
+  // Zwei 5-Minuten-Läufe nie übereinander (ein abgebrochener Lauf gibt nach 4 Minuten frei).
+  // Der kurze Lauf nach einem Webhook braucht diese Sperre nicht: jede Nachricht ist ohnehin einzeln gesperrt (nahme).
+  const jetzt = Date.now();
+  if (sperre) {
+    const r = await env.DB.prepare(`INSERT INTO meta (k, v) VALUES ('vorab_lauf', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v WHERE CAST(meta.v AS INTEGER) < ?`).bind(String(jetzt), jetzt - 4 * 60 * 1000).run();
+    if (!r.meta.changes) return { ausgewertet: 0, laeuft: true };
+  }
+  try {
+    // Kandidaten: alles noch Rohe (Mails werden mit t = 1 abgelegt, deshalb nicht nach t filtern); Verlauf: die letzten 500 Einträge
+    const lies = async sql => (await Promise.all(((await env.DB.prepare(sql).all()).results || []).map(z => zeileLesen(env, z).then(e => e.obj).catch(() => null)))).filter(Boolean);
+    const offen = (await lies(`SELECT s, id, t, st, geloescht, obj, teile FROM daten WHERE s = 'eingang' AND geloescht = 0 AND (teile > 0 OR obj LIKE '%"roh":true%')`))
+      .filter(vorabOffen).sort((a, b) => b.zeit.localeCompare(a.zeit));
+    if (!offen.length) return { ausgewertet: 0 };
+    const [projekte, kontakte, aufgaben, termine, profil] = [await alleObj(env, 'projekte'), await alleObj(env, 'kontakte'), await alleObj(env, 'aufgaben'), await alleObj(env, 'termine'), (await lesen(env, 'einstellungen', 'profil'))?.obj || {}];
+    const verlauf = await lies(`SELECT s, id, t, st, geloescht, obj, teile FROM daten WHERE s = 'eingang' AND geloescht = 0 AND teile = 0 ORDER BY st DESC LIMIT 500`);
+    const daten = { projekte, kontakte, aufgaben, termine, eingang: verlauf };
+    const fehlerStand = Object.fromEntries(((await env.DB.prepare(`SELECT k, v FROM meta WHERE k LIKE 'vorab_fehler:%'`).all()).results || []).map(z => [z.k.slice(13), Number(z.v) || 0]));
+    const liste = offen.filter(e => (fehlerStand[e.id] || 0) < 3 && !istGesperrt(e, profil.gesperrt)).slice(0, max);
+    const ersatz = anbieterVon(modellFuer(profil)) === 'claude' ? modellFuer(profil) : STANDARD_MODELL;
+    let n = 0;
+    const eins = async e => {
+      // Nur auswerten, was kein Gerät gerade selbst auswertet (gleiche Sperre wie /api/nehmen)
+      const t = Date.now();
+      const nahme = await env.DB.prepare('INSERT INTO nahme (id, von, t) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET von = excluded.von, t = excluded.t WHERE nahme.von = excluded.von OR nahme.t < ?')
+        .bind(e.id, 'server', t, t - 10 * 60 * 1000).run();
+      if (!nahme.meta.changes) return;
+      try {
+        const regel = regelZuordnung(e, daten);
+        const mit = { ...e, regel, kontaktId: e.kontaktId || regel.kontaktId || '' };
+        const a = ordnenAnfrage(profil, daten, mit, { jetzt: deutscheZeit() });
+        let modell = modellFuer(profil, 'ordnen');
+        if (!da[anbieterVon(modell)]) modell = ersatz;
+        const frag = m => kiAnfrage(env, { modell: m, max_tokens: 16000, system: a.system, messages: a.messages, schema: a.schema, effort: a.effort });
+        let d;
+        try { d = await frag(modell); }
+        catch (err) { if (anbieterVon(modell) === 'claude' || !da.claude) throw err; console.log('Vorauswerten', e.id, modell, err.message.slice(0, 160), '→ Claude'); modell = ersatz; d = await frag(modell); }
+        if (d.stop !== 'ok') throw new Error('Antwort ' + d.stop);
+        const vorlage = ordnenNachbereiten(jsonAus(d.text), daten, mit);
+        // Neueste Fassung lesen: wurde die Nachricht inzwischen auf einem Gerät bearbeitet, nichts überschreiben
+        const aktuell = (await lesen(env, 'eingang', e.id))?.obj;
+        if (!vorabOffen(aktuell)) return;
+        await schreiben(env, { s: 'eingang', id: e.id, t: Date.now(), obj: { ...aktuell, vorlage, vorab: d.modell || modell, vorabZeit: new Date().toISOString() } }, 'server');
+        await env.DB.prepare(`DELETE FROM meta WHERE k = ?`).bind('vorab_fehler:' + e.id).run();
+        n++;
+      } catch (err) {
+        console.log('Vorauswerten', e.id, err?.message?.slice(0, 200) || err);
+        await env.DB.prepare(`INSERT INTO meta (k, v) VALUES (?, '1') ON CONFLICT(k) DO UPDATE SET v = CAST(CAST(meta.v AS INTEGER) + 1 AS TEXT)`).bind('vorab_fehler:' + e.id).run();
+      } finally {
+        // Sperre wieder freigeben: die App übernimmt die Vorlage
+        await env.DB.prepare(`DELETE FROM nahme WHERE id = ? AND von = 'server'`).bind(e.id).run();
+      }
+    };
+    for (let i = 0; i < liste.length; i += VORAB_PARALLEL) await Promise.all(liste.slice(i, i + VORAB_PARALLEL).map(eins));
+    return { ausgewertet: n };
+  } finally {
+    if (sperre) await env.DB.prepare(`DELETE FROM meta WHERE k = 'vorab_lauf'`).run();
+  }
 }
 
 // ---------- Projektstand im Hintergrund ----------
