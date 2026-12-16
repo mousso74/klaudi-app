@@ -940,7 +940,7 @@ export async function vorauswerten(env, { max = 30, sperre = true } = {}) {
     const verlauf = await lies(`SELECT s, id, t, st, geloescht, obj, teile FROM daten WHERE s = 'eingang' AND geloescht = 0 AND teile = 0 ORDER BY st DESC LIMIT 500`);
     const daten = { projekte, kontakte, aufgaben, termine, eingang: verlauf };
     const fehlerStand = Object.fromEntries(((await env.DB.prepare(`SELECT k, v FROM meta WHERE k LIKE 'vorab_fehler:%'`).all()).results || []).map(z => [z.k.slice(13), Number(z.v) || 0]));
-    const liste = offen.filter(e => (fehlerStand[e.id] || 0) < 3 && !istGesperrt(e, profil.gesperrt)).slice(0, max);
+    const liste = offen.filter(e => (fehlerStand[e.id] || 0) < 3 && !istGesperrt(e, profil.gesperrt) && !istGesperrt(e, profil.ausgeblendet)).slice(0, max);
     const ersatz = anbieterVon(modellFuer(profil)) === 'claude' ? modellFuer(profil) : STANDARD_MODELL;
     let n = 0;
     const eins = async e => {

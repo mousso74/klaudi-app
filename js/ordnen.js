@@ -141,5 +141,7 @@ export function ordnenNachbereiten(v, daten, eingang) {
   const offenIds = new Set((daten.aufgaben || []).filter(a => !a.erledigt).map(a => a.id));
   v.aufgaben_erledigt = (v.aufgaben_erledigt || []).filter(x => offenIds.has(x.aufgabe_id));
   if (!v.antwort_noetig && eingang.kanal !== 'memo') v.entwuerfe = (v.entwuerfe || []).filter(x => x.kanal === 'tel');
+  // Zurückrufen nur bei echten Anrufen (Mailbox), nicht bei geschriebenen Nachrichten (Armin, 11.12.)
+  if (['wa', 'mail'].includes(eingang.kanal)) v.entwuerfe = (v.entwuerfe || []).filter(x => x.kanal !== 'tel');
   return vorlagePruefen(v, daten.termine || []);
 }

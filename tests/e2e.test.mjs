@@ -100,13 +100,13 @@ test('Zwei iPhones: Anmeldung, Startpaket, Sync, Löschen, WhatsApp, Claude übe
   await projektDa(b.p, 'Testhaus Gamma');
 
   // B ändert, A ändert danach dasselbe Projekt: spätere Änderung gewinnt überall
-  await b.p.click('#k-home');
+  await b.p.click('.tab[data-tab="projekte"]');
   await b.p.click('[data-a="projekt"][data-id]:has-text("Testhaus Gamma")');
   await b.p.click('[data-a="projekt-bearbeiten"]');
   await b.p.fill('#p-adresse', 'Adresse von B'); await b.p.click('#p-ok');
   await b.p.waitForTimeout(2500);
   await abgleichen(a.p);
-  await a.p.click('#k-home');
+  await a.p.click('.tab[data-tab="projekte"]');
   await a.p.click('[data-a="projekt"][data-id]:has-text("Testhaus Gamma")');
   await text(a.p, 'Adresse von B');
   await a.p.click('[data-a="projekt-bearbeiten"]');
@@ -119,7 +119,7 @@ test('Zwei iPhones: Anmeldung, Startpaket, Sync, Löschen, WhatsApp, Claude übe
   await b.p.click('[data-a="projekt-bearbeiten"]');
   await b.p.click('#p-weg');
   await b.p.waitForTimeout(2500);
-  await a.p.click('#k-home');
+  await a.p.click('.tab[data-tab="projekte"]');
   await abgleichen(a.p);
   await weg(a.p, 'Testhaus Gamma');
 
@@ -137,13 +137,16 @@ test('Zwei iPhones: Anmeldung, Startpaket, Sync, Löschen, WhatsApp, Claude übe
   assert.match(JSON.stringify(anfrage.body.messages), /Kabel liegt/);
   // beide Geräte zeigen die Vorlage mit Entwurf
   await abgleichen(a.p); await abgleichen(b.p);
+  // 1.17: Liste kompakt, Entwurf steht in der Prüfkarte
   for (const g of [a, b]) {
-    await text(g.p, 'Danke, passt. Abnahme wie geplant.');
     await text(g.p, 'Erika Elektro'); // Kontakt über die Nummer erkannt
+    await g.p.click('.gruppe .zeile[data-a="eingang"]:has-text("Erika Elektro")');
+    await text(g.p, 'Danke, passt. Abnahme wie geplant.');
   }
+  await a.p.click('#blatt [data-a="zu"]');
   // Senden auf B → geht direkt über die WhatsApp Cloud API raus
   const gVorher = A.graph.length;
-  await b.p.click('.karte [data-a="schnell"]');
+  await b.p.click('#blatt .pk-fuss [data-a="ew-senden"]');
   await b.p.waitForFunction(() => /Gesendet/.test(document.querySelector('#toast').textContent), null, { timeout: 5000 });
   const raus = A.graph.slice(gVorher).find(g => g.url.endsWith('/messages'));
   assert.ok(raus, 'Nachricht an Cloud API');
@@ -168,7 +171,7 @@ test('Zwei iPhones: Anmeldung, Startpaket, Sync, Löschen, WhatsApp, Claude übe
   const feed = await (await fetch(abo)).text();
   assert.match(feed, /BEGIN:VCALENDAR[\s\S]*Testhaus Alpha · Abnahme Elektro/);
   await a.p.click('#blatt [data-a="zu"]');
-  await a.p.click('#k-home');
+  await a.p.click('.tab[data-tab="projekte"]');
 
   // Gmail verbinden: Skript holen, eine Mail kommt über den geheimen Link, A ordnet sie mit Claude ein
   await a.p.click('#f-mehr'); await a.p.click('#blatt [data-m="einst"]');
@@ -258,13 +261,14 @@ test('Ohne Server: lokal mit eigenem Schlüssel, Eingang ordnen, per WhatsApp-Li
   await p.click('#f-mehr'); await p.click('#blatt [data-m="neu"]');
   await p.fill('#f-von', 'Gisela Berger'); await p.fill('#f-text', 'Die Heizung tropft wieder.');
   await p.click('[data-a="f-speichern"]');
+  await p.click('.zeile[data-a="eingang"]:has-text("Gisela Berger")');
   await text(p, 'Hallo Frau Berger, Donnerstag 8 Uhr?');
   assert.equal(anth.length, 1, JSON.stringify(anth.map(x => x.headers)));
   assert.ok(anth[0].headers['x-api-key'] === 'sk-ant-lokal-test' || anth[0].headers.authorization === 'Bearer sk-ant-lokal-test');
   assert.equal(anth[0].body.model, 'claude-opus-5-5');
   await ctx.route('https://wa.me/**', r => r.fulfill({ status: 200, contentType: 'text/html', body: 'wa' }));
   const neu = ctx.waitForEvent('page', { timeout: 5000 });
-  await p.click('.karte [data-a="schnell"]');
+  await p.click('#blatt .pk-fuss [data-a="ew-senden"]');
   const wa = await neu;
   await wa.waitForLoadState();
   assert.match(wa.url(), /wa\.me\/491717654321/);
@@ -301,7 +305,7 @@ test('Offline: Änderung ohne Netz wird nachgereicht, Anmeldung bleibt nach Neus
   await projektDa(a.p, 'Testhaus Alpha');
   await a.p.waitForTimeout(1000);
   await a.ctx.setOffline(true);
-  await a.p.click('#k-home');
+  await a.p.click('.tab[data-tab="projekte"]');
   await a.p.click('[data-a="neues-projekt"]');
   await a.p.fill('#p-name', 'Offline Delta'); await a.p.click('#p-ok');
   await a.p.waitForTimeout(2500); // Abgleich scheitert still
@@ -363,7 +367,7 @@ test('WhatsApp von unbekannter Nummer: Name sichtbar, Vorschlag aus Mail-Kontakt
   await a.p.click('[data-a="nz-liste"]');
   await a.p.click('[data-a="eingang"][data-id="wa_wamid.anna1"]');
   await sichtbar(a.p, '#z-k-box .zk-treffer');
-  const kopf = await a.p.textContent('#blatt .zeile');
+  const kopf = await a.p.textContent('#blatt .pk-wer');
   assert.match(kopf, /Anna Schmidt/); assert.match(kopf, /\+491515555555/);
   const vor = a.p.locator('#z-k-box .zk-treffer').first();
   assert.equal(await vor.getAttribute('data-id'), 'k_anna'); assert.match(await vor.textContent(), /Vorschlag: ähnlicher Name/);
@@ -397,7 +401,7 @@ test('WhatsApp von unbekannter Nummer: Name sichtbar, Vorschlag aus Mail-Kontakt
   await wa('wamid.neu1', '491516666666', 'Theo Trocken', 'Estrich ist fertig.');
   await abgleichen(a.p);
   await warte(async () => (await liste()).find(e => e.id === 'wa_wamid.neu1')?.status === 'nichtzugeordnet');
-  await a.p.click('#k-home');
+  await a.p.click('.tab[data-tab="projekte"]');
   await a.p.click('[data-a="nz-liste"]');
   await a.p.click('[data-a="eingang"][data-id="wa_wamid.neu1"]');
   await sichtbar(a.p, '#z-k-box [data-a="zk-neu"]');
@@ -450,7 +454,8 @@ test('KI wählen: ChatGPT da, Kimi ausgegraut, Einordnen mit ChatGPT, KI verglei
   const body = waNachricht({ id: 'wamid.gpt1', von: '491701234567', name: 'Erika Elektro', text: 'Kabel liegt, Abnahme kann kommen.' });
   assert.equal((await fetch(W.url + '/webhook', { method: 'POST', body, headers: { 'x-hub-signature-256': signatur(body) } })).status, 200);
   await abgleichen(a.p);
-  await text(a.p, 'Von ChatGPT eingeordnet', 10000);
+  for (let t0 = Date.now(); !(await a.p.evaluate(async () => (await (await import('/js/db.js')).db.alle('eingang')).some(x => x.vorlage?.titel === 'Von ChatGPT eingeordnet'))); await a.p.waitForTimeout(200))
+    assert.ok(Date.now() - t0 < 10000, 'Vorlage von ChatGPT kommt an');
   assert.ok(A.chat.slice(c0).some(x => x.body.model === 'gpt-6-luna'));
   assert.equal(A.claude.slice(k0).filter(x => /NEUER EINGANG/.test(JSON.stringify(x.body))).length, 0, 'Claude wurde zum Einordnen nicht gefragt');
   // KI vergleichen: Opus und GPT antworten nebeneinander, nichts wird gespeichert

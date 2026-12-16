@@ -53,9 +53,9 @@ async function geraet() {
 }
 async function oeffnen(p, id) {
   await p.evaluate(id => { const b = document.createElement('button'); b.dataset.a = 'eingang'; b.dataset.id = id; b.hidden = true; document.body.append(b); b.click(); b.remove(); }, id);
-  await p.locator('#blatt .nachricht').waitFor();
+  await p.locator('#blatt .nachricht').waitFor({ state: 'attached' });
 }
-const ziele = p => p.locator('#blatt .karte p.kk').allInnerTexts();
+const ziele = p => p.locator('#blatt .pk-ziel').allInnerTexts();
 // Ausgehender Eintrag, den klaudi beim Freigeben speichert
 const ausgehend = (p, bezug) => p.evaluate(async b => { const { db } = await import('/js/db.js'); return (await db.alle('eingang')).filter(x => x.bezug === b && x.richtung === 'aus').map(x => ({ email: x.email, von: x.von })); }, bezug);
 

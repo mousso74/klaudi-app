@@ -1,7 +1,7 @@
 import { db, einstellungen, einstellungenSpeichern, neueId, exportieren, importieren } from './db.js';
 import { ordnen, ueberarbeiten, sprechen, schluesselTesten, vergleichen, fehlerText, standFortschreiben, STANDARD_MODELL, STANDARD_STIL } from './ki.js';
 import { MODELLE, ANBIETER, AUFGABEN, anbieterVon, modellName } from './anbieter.js';
-import { regelZuordnung, ausgehendZuordnung, eigeneAntwort, zone, treffer, e164, kollisionen, kontaktVorschlaege, gleicheNummer, nummernVon, adressenVon, hatNummer, hatAdresse, antwortAdresse, doppelteFinden, zielVonPaar, kontakteVereinen, kurznamen, kurznamenVorschlag, beteiligteEinmalig, kontaktDatenImText } from './rechnen.js';
+import { regelZuordnung, ausgehendZuordnung, eigeneAntwort, zone, treffer, e164, kollisionen, kontaktVorschlaege, gleicheNummer, nummernVon, adressenVon, hatNummer, hatAdresse, antwortAdresse, doppelteFinden, zielVonPaar, kontakteVereinen, kurznamen, kurznamenVorschlag, beteiligteEinmalig, kontaktDatenImText, istGesperrt } from './rechnen.js';
 import { standVeraltet, zaehltFuerStand, STAND_THEMEN } from './stand.js';
 import { esc, KANAELE, ROLLEN, kuerzel, zeitKurz, isoTag, langDatum, wt, terminStart, sendeLink, bildVerkleinern, ics, dateiTeilenOderLaden, spracheStarten, vorlesen as vorlesenRoh, vorlesenServer, vorlesenStopp, vorlesenPause, vorlesenWeiter, vorleseZustand, audioEntsperren, liestVor, vorleseStatus, deutscheStimmen, stimmenLaden, stimmQualitaet, stimmName } from './hilfen.js';
 import { demoDaten } from './demo.js';
@@ -12,7 +12,7 @@ import { vormerken, allesVormerken, anmelden, abgleichen, nehmen, lokalBehalten 
 import { SERVER } from './config.js';
 import { kostenRechnen, kostenCsv, kostenEinstellungen, euro, STANDARD as KOSTEN_STANDARD, PREISE_STAND } from './kosten.js';
 
-const APP_VERSION = '1.16.0';
+const APP_VERSION = '1.17.0';
 const $ = s => document.querySelector(s);
 // Vorlesen mit der in den Einstellungen gewählten Stimme und dem Tempo dieses Geräts
 // Vorlesen: Server-Stimme (KugelAudio „Tanja“), wenn eingerichtet und gewählt; sonst oder bei Fehler die Stimme des Geräts
@@ -88,7 +88,7 @@ $('#vb-stopp').onclick = () => vorlesenStopp();
 // Gelesen wird beim Loslassen: iOS spielt Ton nur nach einer Berührung ab, nicht aus einem Zeitgeber heraus.
 const LANG_MS = 550;
 const LANG_ZIELE = '[data-a="eingang"],[data-a="aufgabe"],[data-a="termin"],[data-a="stand-punkt"],[data-a="projekt"],[data-a="projekt-aufgaben"],[data-a="kontakt"],[data-a="tag"],.projektkopf,.karte,.v,.kz,.entwurf,.antwort,.gesagt';
-const LANG_NIE = 'input,textarea,select,label.feld,.fuss,.kopf,.tabs,#vbalken,.suche';
+const LANG_NIE = 'input,textarea,select,label.feld,.leiste,.kopf,#vbalken,.suche';
 function langDruckInhalt(el) {
   const d = daten(), a = el.dataset.a, id = el.dataset.id;
   const heute = isoTag(new Date());
@@ -228,7 +228,10 @@ const rangEingang = e => (e.vorlage?.dringend ? 0 : 1) * 10 + (e.status === 'fra
 const nichtZugeordnet = () => S.eingang.filter(e => e.richtung !== 'aus' && e.status === 'nichtzugeordnet').sort((a, b) => b.zeit.localeCompare(a.zeit));
 const ungelesen = e => e.richtung !== 'aus' && (OFFEN.includes(e.status || 'neu') || (e.status === 'abgelegt' && !e.gelesen));
 const daten = () => ({ projekte: S.projekte, kontakte: S.kontakte, termine: S.termine, eingang: S.eingang, aufgaben: S.aufgaben });
-const gesperrt = e => (S.einst.gesperrt || []).some(g => (g.tel && e.tel && e164(g.tel) === e164(e.tel)) || (g.email && e.email && g.email.toLowerCase() === e.email.toLowerCase()) || (g.name && !e.tel && !e.email && g.name === e.von));
+const gesperrt = e => istGesperrt(e, S.einst.gesperrt);
+// Ausgeblendet (1.17): Nachrichten kommen still ins Projekt bzw. Archiv, nie unter „Prüfen“ und ohne KI
+const ausgeblendet = e => istGesperrt(e, S.einst.ausgeblendet);
+const absenderEintrag = e => ({ name: e.von || kontakt(e.kontaktId)?.name || '', tel: e.tel || (e.email ? '' : kontakt(e.kontaktId)?.tel || ''), email: e.email || (e.tel ? '' : kontakt(e.kontaktId)?.email || ''), seit: new Date().toISOString() });
 const verbunden = () => !!(S.einst.server && S.einst.token);
 const kiBereit = () => !!(S.einst.apiKey || (verbunden() && S.einst.claudeServer !== false));
 const waDirekt = () => verbunden() && !!S.einst.whatsapp;
@@ -259,7 +262,7 @@ function toast(text, ms = 2600) {
   const t = $('#toast'); t.classList.remove('aktion'); t.textContent = text; t.hidden = false;
   clearTimeout(toastTimer); toastTimer = setTimeout(() => t.hidden = true, ms);
 }
-function toastAktion(text, knopf, fn, ms = 5000) {
+function toastAktion(text, knopf, fn, ms = 6000) {
   const t = $('#toast'); t.innerHTML = `<span>${esc(text)}</span><button class="toast-knopf">${esc(knopf)}</button>`; t.hidden = false; t.classList.add('aktion');
   t.querySelector('button').onclick = ev => { ev.stopPropagation(); t.hidden = true; t.classList.remove('aktion'); clearTimeout(toastTimer); fn(); };
   clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; t.classList.remove('aktion'); }, ms);
@@ -267,7 +270,9 @@ function toastAktion(text, knopf, fn, ms = 5000) {
 const ic = (id, cls = '') => `<svg class="${cls}"><use href="#${id}"/></svg>`;
 function avatar(name, kanal, cls = '') {
   const k = KANAELE[kanal];
-  return `<span class="av ${cls}">${esc(kuerzel(name))}${k ? `<span class="badge" style="background:${k.farbe}">${ic(k.icon)}</span>` : ''}</span>`;
+  // Nur eine Nummer als Name: Personen-Symbol statt „+4“
+  const nummer = /^[+\d\s()\/-]+$/.test(String(name || '').trim()) && /\d/.test(name || '');
+  return `<span class="av ${cls}">${nummer ? ic('i-person', 'av-ic') : esc(kuerzel(name))}${k ? `<span class="badge" style="background:${k.farbe}">${ic(k.icon)}</span>` : ''}</span>`;
 }
 
 let blattSchliessenCb = null;
@@ -301,6 +306,8 @@ function render() {
   if (n && document.activeElement !== n) { n.focus(); n.setSelectionRange(f, f); }
 }
 function zeichne() {
+  if (S.auswahl && (S.tab !== 'projekte' || S.ansicht)) S.auswahl = null;
+  document.body.classList.toggle('waehlt', !!S.auswahl);
   document.querySelectorAll('.tab').forEach(b => b.classList.toggle('an', b.dataset.tab === S.tab && !S.ansicht));
   zeichneZahl();
   if (S.ansicht?.typ === 'projekt') return renderProjekt(S.ansicht.id);
@@ -315,12 +322,98 @@ function eingangZeile(e, { chip = true } = {}) {
   const name = kontakt(e.kontaktId)?.name || e.von || (e.kanal === 'memo' ? 'Deine Sprachnotiz' : 'Unbekannt');
   const k = KANAELE[e.kanal];
   const v = e.vorlage;
-  const chipText = S.laeuft.has(e.id) ? 'denkt …' : e.status === 'frage' ? 'Frage' : e.status === 'vorgelegt' && (v?.entwuerfe || []).some(x => !x.gesendet) ? 'Bestätigen' : (e.status === 'neu' || (e.status === 'abgelegt' && !e.gelesen)) ? 'Neu' : v?.chip || '';
+  const chipText = S.laeuft.has(e.id) ? 'denkt …' : e.status === 'frage' ? 'Frage' : e.status === 'vorgelegt' && (v?.entwuerfe || []).some(x => !x.gesendet) ? 'Bestätigen' : (e.status === 'neu' || (e.status === 'abgelegt' && !e.gelesen)) ? 'Neu' : e.status === 'vorgelegt' && (v?.aufgaben_erledigt || []).length ? 'Erledigt?' : v?.chip || '';
   return `<button class="zeile" data-a="eingang" data-id="${e.id}">
     ${avatar(name, e.kanal)}
     <span class="txt"><b>${esc(name)}</b><small>${esc(k?.name || '')} · ${zeitKurz(e.zeit)} · ${esc(v?.zusammenfassung || e.text || (e.fotos?.length ? e.fotos.length + ' Foto(s)' : ''))}</small></span>
     ${chip && chipText ? `<span class="chip ${v?.dringend ? 'dringend' : ''}">${esc(chipText)}</span>` : ''}
   </button>`;
+}
+
+// ---------- Prüfen gebündelt (1.17): je Projekt ein Block, „Nur zur Info“ mit einem Tipp weg, Auswahl mehrerer ----------
+const offeneEntwuerfe = e => (e.vorlage?.entwuerfe || []).filter(x => !x.gesendet);
+// Nur zur Info: ausgewertet, keine Antwort, kein Termin, keine Aufgabe, nichts Dringendes, keine Rückfrage
+const nurInfo = e => e.status === 'vorgelegt' && !!e.vorlage && !e.vorlage.dringend && !offeneEntwuerfe(e).length
+  && !(e.vorlage.termine || []).length && !(e.vorlage.aufgaben || []).length && !(e.vorlage.aufgaben_erledigt || []).length;
+const pruefProjekt = e => projekt(e.projektId) ? e.projektId : projekt(e.vorlage?.projekt_id) ? e.vorlage.projekt_id : '';
+// Mit „N ablegen“ im Block: alles ohne offene Antwort und ohne Unklarheit beim Absender
+const schnellAblegbar = e => e.status === 'vorgelegt' && !!e.vorlage && !offeneEntwuerfe(e).length && !!pruefProjekt(e)
+  && !(e.vorlage.neuer_kontakt?.name && aehnlicherKontakt(e));
+function pruefGruppen(o) {
+  const info = o.filter(nurInfo), rest = o.filter(e => !nurInfo(e));
+  const je = new Map();
+  for (const e of rest) { const pid = pruefProjekt(e); if (!je.has(pid)) je.set(pid, []); je.get(pid).push(e); }
+  const gruppen = [...je].filter(([pid]) => pid).map(([pid, liste]) => ({ pid, name: projekt(pid).name, liste }))
+    .sort((a, b) => (b.liste.some(e => e.vorlage?.dringend) - a.liste.some(e => e.vorlage?.dringend)) || b.liste.length - a.liste.length || a.name.localeCompare(b.name, 'de'));
+  return { gruppen, info, ohne: je.get('') || [] };
+}
+function pruefenHtml(o) {
+  const { gruppen, info, ohne } = pruefGruppen(o);
+  const zeile = e => eingangZeile(e) + (e.status === 'frage' && e.vorlage ? rueckfrageKarte(e) : '');
+  let h = `<p class="label" id="pruefen">Bitte kurz prüfen · ${o.length} <button data-a="auswahl-start">Auswählen</button></p>`;
+  for (const g of gruppen) {
+    const ab = g.liste.filter(schnellAblegbar);
+    h += `<div class="gruppe"><div class="gkopf"><b>${esc(g.name)}</b><span class="anz">${g.liste.length}</span></div>${g.liste.map(zeile).join('')}
+      <div class="gfuss"><button class="knopf" data-a="eingang" data-id="${g.liste[0].id}">Einzeln</button>${ab.length ? `<button class="knopf dunkel" data-a="g-ablegen" data-ids="${ab.map(e => e.id).join(',')}">${ab.length} ablegen</button>` : ''}</div></div>`;
+  }
+  if (info.length) {
+    h += `<div class="gruppe info"><div class="gkopf"><b>Nur zur Info</b><span class="anz">${info.length}</span></div>
+      <small class="ghinweis">Keine Antwort, kein Termin, keine Aufgabe nötig.</small>${info.slice(0, 3).map(e => eingangZeile(e, { chip: false })).join('')}
+      ${info.length > 3 ? `<small class="ghinweis">und ${info.length - 3} weitere</small>` : ''}
+      <div class="gfuss"><button class="knopf" data-a="info-durchsehen">Durchsehen</button><button class="knopf dunkel" data-a="g-ablegen" data-ids="${info.map(e => e.id).join(',')}">${info.length === 1 ? 'Ablegen' : `Alle ${info.length} ablegen`}</button></div></div>`;
+  }
+  if (ohne.length) h += `<div class="gruppe"><div class="gkopf"><b>Ohne Projekt</b><span class="anz">${ohne.length}</span></div>${ohne.map(zeile).join('')}</div>`;
+  return h;
+}
+// Auswahl: Abbrechen · N ausgewählt · Alle, Haken je Zeile, unten Ablegen · Löschen · Absender ausblenden
+function auswahlHtml() {
+  const liste = S.auswahl.nur ? S.auswahl.nur.map(id => S.eingang.find(e => e.id === id)).filter(Boolean) : offen();
+  const n = S.auswahl.ids.size;
+  let h = `<div class="selkopf"><button data-a="auswahl-ende">Abbrechen</button><b>${n ? n + ' ausgewählt' : 'Auswählen'}</b><button data-a="auswahl-alle">${liste.length && liste.every(e => S.auswahl.ids.has(e.id)) ? 'Keine' : 'Alle'}</button></div>`;
+  h += liste.length ? liste.map(e => {
+    const an = S.auswahl.ids.has(e.id), name = kontakt(e.kontaktId)?.name || e.von || 'Unbekannt';
+    return `<button class="zeile wahl ${an ? 'gew' : ''}" data-a="auswahl-tog" data-id="${e.id}" aria-pressed="${an}"><span class="ck">${an ? ic('i-haken') : ''}</span>${avatar(name, e.kanal)}
+      <span class="txt"><b>${esc(name)}</b><small>${esc(KANAELE[e.kanal]?.name || '')} · ${zeitKurz(e.zeit)} · ${esc(e.vorlage?.zusammenfassung || e.text || '')}</small></span></button>`;
+  }).join('') : `<div class="leer">Nichts offen.</div>`;
+  h += `<div class="auswahl-leiste"><button data-a="ausw-ablegen" ${n ? '' : 'disabled'}>${ic('i-haken')}${n ? n + ' ablegen' : 'Ablegen'}</button><button data-a="ausw-loeschen" ${n ? '' : 'disabled'}>${ic('i-x')}Löschen</button><button data-a="ausw-ausblenden" ${n ? '' : 'disabled'}>${ic('i-person')}Absender ausblenden</button></div>`;
+  return h;
+}
+// Alles, was wegräumt, lässt sich 6 Sekunden lang rückgängig machen
+async function mitRueckgaengig(ids, fn, text) {
+  const vorher = {};
+  for (const c of ['aufgaben', 'termine', 'projekte']) vorher[c] = new Map(S[c].map(x => [x.id, JSON.stringify(x)]));
+  const ein = ids.map(id => S.eingang.find(x => x.id === id)).filter(Boolean).map(x => JSON.stringify(x));
+  const einst = JSON.stringify(S.einst);
+  await fn();
+  render();
+  toastAktion(text, 'Rückgängig', async () => {
+    for (const c of ['aufgaben', 'termine', 'projekte']) {
+      for (const x of [...S[c]]) { const alt = vorher[c].get(x.id); if (!alt) await entfernen(c, x.id); else if (alt !== JSON.stringify(x)) await speichern(c, JSON.parse(alt)); }
+      for (const [id, j] of vorher[c]) if (!S[c].some(x => x.id === id)) await speichern(c, JSON.parse(j));
+    }
+    for (const j of ein) await speichern('eingang', JSON.parse(j));
+    if (JSON.stringify(S.einst) !== einst) await einstSpeichern(JSON.parse(einst));
+    render(); toast('Rückgängig gemacht.');
+  }, 6000);
+}
+async function mehrereAblegen(ids) {
+  const liste = ids.map(id => S.eingang.find(x => x.id === id)).filter(e => e && OFFEN.concat('nichtzugeordnet').includes(e.status));
+  await mitRueckgaengig(liste.map(e => e.id), async () => { for (const e of liste) await allesUebernehmen(e, { ausBlatt: false }); },
+    liste.length === 1 ? 'Abgelegt.' : `${liste.length} Nachrichten abgelegt.`);
+}
+async function stillAblegen(e) {
+  const r = regelZuordnung(e, daten());
+  if (!e.projektId && r.projektId) e.projektId = r.projektId;
+  if (!e.kontaktId && r.kontaktId) e.kontaktId = r.kontaktId;
+  e.roh = false; e.status = 'abgelegt'; e.gelesen = true; e.ausgeblendet = true;
+  await speichern('eingang', e);
+}
+// Absender ausblenden: in die Liste, und was von ihnen gerade offen ist, still ablegen
+async function absenderAusblenden(liste) {
+  const neu = [...(S.einst.ausgeblendet || [])];
+  for (const e of liste) { const g = absenderEintrag(e); if ((g.tel || g.email || g.name) && !neu.some(x => sperrSchluessel(x) === sperrSchluessel(g))) neu.push(g); }
+  await einstSpeichern({ ...S.einst, ausgeblendet: neu });
+  for (const x of S.eingang.filter(x => x.richtung !== 'aus' && [...OFFEN, 'nichtzugeordnet'].includes(x.status) && ausgeblendet(x))) await stillAblegen(x);
 }
 
 function warnHinweis(v) {
@@ -391,6 +484,7 @@ const mehrZeile = (tab, weitere) => weitere ? `<button class="heute-mehr" data-a
 const uhrzeit = z => new Date(z).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
 
 function renderStart() {
+  if (S.auswahl) { inhalt.innerHTML = auswahlHtml(); return; }
   const o = offen(), nz = nichtZugeordnet();
   const q = S.suche.trim();
   const alle = S.projekte.filter(p => !q || treffer(q, projektFelder(p))).map(p => {
@@ -404,10 +498,7 @@ function renderStart() {
   const laut = q ? [] : projekteHeute(S.projekte, daten(), { istNeu: ungelesen });
   let h = abendKarte();
   if (!q) {
-    if (o.length) {
-      h += `<p class="label">Bitte kurz prüfen</p>`;
-      for (const e of o) { h += eingangZeile(e); if (e.vorlage) h += vorlageKarte(e); }
-    }
+    if (o.length) h += pruefenHtml(o);
     if (nz.length) h += `<button class="plist nz" data-a="nz-liste"><span class="ordner">${ic('i-ordner')}</span><span class="txt"><b>Nicht zugeordnet</b><small>Zuordnen, neues Projekt oder nicht speichern</small></span><span class="anz neu">${nz.length}</span></button>`;
     if (S.projekte.length) {
       h += `<p class="label">Heute</p>`;
@@ -672,10 +763,11 @@ function renderKalender() {
   const tage = [...Array(7)].map((_, i) => { const d = new Date(mo); d.setDate(mo.getDate() + i); return d; });
   const heute = isoTag(new Date());
   const amTag = S.termine.filter(t => t.datum === S.tagAuswahl).sort((a, b) => (a.uhrzeit || '').localeCompare(b.uhrzeit || ''));
-  let h = `<p class="tag">${langDatum(auswahl)}${S.tagAuswahl !== heute ? ' <button class="knopf klein" data-a="heute">Heute</button>' : ''}</p>
-    <div class="woche"><button class="nav" data-a="woche" data-d="-7" aria-label="Vorige Woche">${ic('i-zurueck')}</button>
+  // Wochentage mit voller Breite (≥ 46 px), Wochenpfeile oben neben dem Datum
+  let h = `<div class="tag"><span>${langDatum(auswahl)}</span>${S.tagAuswahl !== heute ? '<button class="knopf klein" data-a="heute">Heute</button>' : ''}<button class="nav" data-a="woche" data-d="-7" aria-label="Vorige Woche">${ic('i-zurueck')}</button><button class="nav" data-a="woche" data-d="7" aria-label="Nächste Woche" style="transform:scaleX(-1)">${ic('i-zurueck')}</button></div>
+    <div class="woche">
     ${tage.map(d => { const iso = isoTag(d); return `<button class="t ${iso === S.tagAuswahl ? 'an' : ''} ${iso === heute ? 'heute' : ''} ${S.termine.some(t => t.datum === iso) ? 'hat' : ''}" data-a="tag" data-d="${iso}"><small>${wt(d)}</small>${d.getDate()}</button>`; }).join('')}
-    <button class="nav" data-a="woche" data-d="7" aria-label="Nächste Woche" style="transform:scaleX(-1)">${ic('i-zurueck')}</button></div>`;
+</div>`;
   h += amTag.length ? amTag.map(terminZeile).join('') : `<div class="leer">Keine Termine an diesem Tag.</div>`;
   h += `<div class="knoepfe"><button class="knopf" data-a="termin-neu">${ic('i-plus')}Termin</button>${verbunden() ? `<button class="knopf" data-a="kal-abo">${ic('i-kal')}${S.einst.kalenderAbo ? 'Kalender-Abo' : 'iPhone-Kalender abonnieren'}</button>` : amTag.length ? `<button class="knopf" data-a="tag-ics">${ic('i-kal')}In iPhone-Kalender</button>` : ''}</div>`;
   // Darunter: was heute fällig ist (Überfälliges rot und zuerst), der Rest eingeklappt
@@ -747,6 +839,7 @@ function zeigeEingang(id) {
   const e = S.eingang.find(x => x.id === id); if (!e) return;
   const v = e.vorlage;
   const name = kontakt(e.kontaktId)?.name || e.von || (e.kanal === 'memo' ? 'Deine Sprachnotiz' : 'Unbekannt');
+  if (e.richtung !== 'aus') return pruefKarte(e);
   let h = kopfBlatt(v?.titel || KANAELE[e.kanal]?.name || 'Eingang');
   const nr = !kontakt(e.kontaktId) && e.tel && e164(e.tel) !== e164(name) ? ' · ' + e.tel : '';
   h += `<div class="zeile">${avatar(name, e.kanal)}<span class="txt"><b>${esc(e.richtung === 'aus' ? 'Du an ' + name : name)}</b><small>${esc(KANAELE[e.kanal]?.name + nr)} · ${new Date(e.zeit).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' })}</small></span></div>`;
@@ -770,77 +863,98 @@ function zeigeEingang(id) {
     $('#z-projekt').onchange = () => { $('#z-np').hidden = $('#z-projekt').value !== '__frei'; if (!$('#z-np').hidden) $('#z-np-name').focus(); };
     return;
   }
+}
 
-  if (S.laeuft.has(e.id)) {
-    h += `<div class="denkt"><i></i>klaudi wertet aus …</div>`;
-  } else if (!v) {
+// Prüfkarte (1.17): passt auf einen Bildschirm. Oben was klaudi verstanden hat, Zuordnung als eine Zeile mit „Ändern“,
+// Original zugeklappt, ein Hauptknopf fest unten (daneben das Mikrofon für den Entwurf), Seltenes klein darunter.
+function pruefKarte(e) {
+  const v = e.vorlage;
+  const name = kontakt(e.kontaktId)?.name || e.von || (e.kanal === 'memo' ? 'Deine Sprachnotiz' : 'Unbekannt');
+  const p = projekt(e.projektId) || projekt(v?.projekt_id);
+  const nr = !kontakt(e.kontaktId) && e.tel && e164(e.tel) !== e164(name) ? ' · ' + e.tel : '';
+  if (e.status === 'abgelegt' && !e.gelesen) setTimeout(() => gelesenMarkieren([e]), 800);
+  // Zuordnung aufgeklappt, solange etwas offen ist (Absender oder Projekt unklar, Rückfrage, neu vorgeschlagen)
+  const unklar = !v || !kontakt(absenderStart(e, v)) || !p || e.status === 'frage' || e.status === 'nichtzugeordnet';
+  let h = `<h2 class="pk-titel"><span>${esc(v?.titel || KANAELE[e.kanal]?.name || 'Eingang')}</span>${e.text ? laut(e.id) : ''}<button data-a="zu" aria-label="Schließen">${ic('i-x')}</button></h2>`;
+  h += `<div class="pk-wer">${avatar(name, e.kanal)}<span class="txt"><b>${esc(name)}</b><small>${p ? esc(p.name) + ' · ' : ''}${esc(KANAELE[e.kanal]?.name + nr)} · ${new Date(e.zeit).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' })}</small></span>
+    <button class="pk-aendern" data-a="zuord-auf" aria-expanded="${unklar}">Ändern</button></div>`;
+  if (e.status === 'erledigt') h += `<p class="erledigt">${ic('i-haken')}Schon erledigt${e.erledigt ? ' ' + zeitKurz(e.erledigt) : ''}</p>`;
+  if (e.ausgeblendet) h += `<p class="hinweis">Absender ist ausgeblendet. Diese Nachricht wurde still abgelegt.</p>`;
+  if (S.laeuft.has(e.id)) h += `<div class="denkt"><i></i>klaudi wertet aus …</div>`;
+  else if (v) {
+    h += `<p class="pk-sum">${esc(v.zusammenfassung || '')}</p>`;
+    for (const x of v.vermerke || []) h += `<div class="kz"><span>${esc(x.art)}</span><b>${esc(x.text)}</b></div>`;
+    h += warnHinweis(v);
+    if (e.status === 'frage') h += rueckfrageKarte(e);
+  }
+  // Original: mit Auswertung zugeklappt, ohne offen
+  if (e.text) h += v ? `<details class="pk-original" ${['erledigt', 'abgelegt'].includes(e.status) ? 'open' : ''}><summary>Original-Nachricht</summary>${nachrichtBlock(e)}</details>` : nachrichtBlock(e);
+  if (e.fotos?.length) h += `<div class="fotos" style="margin-top:8px">${e.fotos.map(f => `<img src="${f}" alt="">`).join('')}</div>`;
+  if (!v && !S.laeuft.has(e.id)) {
     h += `<div class="hinweis ${kiBereit() ? '' : 'warn'}">${kiBereit() ? 'Noch nicht ausgewertet. Dabei liest klaudi die Nachricht und legt dir Absender, Projekt, Antwort, Termine und Aufgaben vor.' : 'Ohne Anmeldung am Server kann klaudi nicht vorlegen. Du kannst trotzdem selbst zuordnen.'}</div>`;
     if (e.fehler) h += `<div class="hinweis warn">${esc(e.fehler)}</div>`;
     h += `<div class="knoepfe"><button class="knopf ja" data-a="neu-ordnen" data-id="${e.id}" ${kiBereit() ? '' : 'disabled'}>Von klaudi auswerten lassen</button></div>`;
-  } else {
-    h += `<h3>Was klaudi verstanden hat</h3><div class="karte"><b>${esc(v.zusammenfassung)}</b>`;
-    for (const x of v.vermerke || []) h += `<div class="kz"><span>${esc(x.art)}</span><b>${esc(x.text)}</b></div>`;
-    h += `</div>${warnHinweis(v)}`;
-    if (e.status === 'frage') h += rueckfrageKarte(e);
   }
-
-  h += `<h3>Zuordnung</h3>
+  // Zuordnung: die bisherigen Felder, hinter „Ändern“; dazu Absender ausblenden / nie speichern
+  h += `<div id="z-bereich" class="pk-zuord" ${unklar ? '' : 'hidden'}>
     <div class="feld"><span>Absender</span><input type="hidden" id="z-kontakt" value="${esc(absenderStart(e, v))}"><div id="z-k-box"></div></div>
     <label class="feld"><span>Projekt</span><select id="z-projekt">${optionenProjekte(e.projektId || v?.projekt_id)}${v?.neues_projekt?.name && !e.projektId && !v.projekt_id ? `<option value="__neu" selected>Neu: ${esc(v.neues_projekt.name)}</option>` : ''}<option value="__frei">+ Neues Projekt anlegen …</option></select></label>
-    <label class="feld" id="z-np" hidden><span>Name des neuen Projekts</span><input id="z-np-name" placeholder="z.B. Musterweg 3, Umbau"></label>`;
+    <label class="feld" id="z-np" hidden><span>Name des neuen Projekts</span><input id="z-np-name" placeholder="z.B. Musterweg 3, Umbau"></label>
+    <div class="pk-absender"><button class="knopf" data-a="absender-ausblenden" data-id="${e.id}">Absender ausblenden</button><button class="knopf" data-a="nz-weg" data-id="${e.id}">Nie speichern</button></div>
+    <p class="zk-info">Ausblenden: Nachrichten landen still im Projekt, ohne „Prüfen“. Nie speichern: klaudi nimmt von diesem Absender nichts mehr an.</p></div>`;
   h += kontaktErgaenzenKarte(e);
-
+  const offenE = v ? offeneEntwuerfe(e) : [];
   if (v) {
-    if ((v.entwuerfe || []).length) {
-      h += `<h3>${v.entwuerfe.length > 1 ? v.entwuerfe.length + ' Entwürfe' : 'Antwort'}</h3>`;
-      v.entwuerfe.forEach((x, i) => {
-        const k = kontakt(x.kontakt_id) || (i === 0 ? kontakt(e.kontaktId) : null);
-        const adr = antwortAdresse(e, x, k, i);
-        const ziel = x.kanal === 'wa' ? (k?.tel ? 'WhatsApp' : 'WhatsApp (Nummer fehlt, du wählst den Chat)') : x.kanal === 'mail' ? (adr ? 'E-Mail an ' + adr : 'E-Mail (Adresse fehlt)') : 'Rückruf';
-        h += `<div class="karte" style="margin-bottom:8px"><p class="kk">${esc(ziel)}</p><b class="kt">${esc(x.empfaenger || k?.name || '')}</b>
-          ${x.kanal === 'mail' && x.betreff ? `<div class="kz"><span>Betreff</span><b>${esc(x.betreff)}</b></div>` : ''}
-          <div class="entwurf" id="ew-${i}">${esc(x.text)}</div>
-          ${x.gesendet ? `<p class="erledigt">${ic('i-haken')}${x.extern ? 'Schon selbst beantwortet' : x.kanal === 'tel' ? 'Angerufen' : 'Freigegeben'} ${zeitKurz(x.gesendet)}</p>` : `
-          <div class="knoepfe"><button class="knopf" data-a="ew-bearbeiten" data-i="${i}">Bearbeiten</button><button class="knopf" data-a="ew-sprechen" data-i="${i}">${ic('i-mic')}Ändern</button></div>
-          <div class="knoepfe"><button class="knopf ja" data-a="ew-senden" data-i="${i}">${x.kanal === 'tel' ? ic('i-tel') + 'Anrufen' : (x.kanal === 'wa' && waDirekt() && k?.tel ? 'Senden' : 'Bestätigen & öffnen')}</button></div>`}
-        </div>`;
-      });
-    }
-    if ((v.termine || []).length) {
-      h += `<h3>Termine</h3>`;
-      v.termine.forEach((t, i) => {
-        const alt = t.ersetzt_termin_id && S.termine.find(x => x.id === t.ersetzt_termin_id);
-        h += `<div class="karte" style="margin-bottom:8px"><b>${esc(t.titel)}</b><div class="kz"><span>${alt ? 'Neu' : 'Wann'}</span><b>${t.datum.split('-').reverse().join('.')} ${t.uhrzeit || 'ganztägig'}</b></div>
-          ${alt ? `<div class="kz"><span>Bisher</span><b style="text-decoration:line-through">${alt.datum.split('-').reverse().join('.')} ${alt.uhrzeit}</b></div>` : ''}
-          ${t.notiz ? `<div class="kz"><span>Notiz</span><b>${esc(t.notiz)}</b></div>` : ''}
-          ${t.uebernommen ? `<p class="erledigt">${ic('i-haken')}Im Kalender</p>` : `<div class="knoepfe"><button class="knopf" data-a="vt-ics" data-i="${i}">${ic('i-kal')}iPhone-Kalender</button><button class="knopf ja" data-a="vt-ok" data-i="${i}">Übernehmen</button></div>`}</div>`;
-      });
-    }
-    if ((v.aufgaben_erledigt || []).length) {
-      h += `<h3>Erledigt?</h3>`;
-      v.aufgaben_erledigt.forEach((x, i) => {
-        const a = S.aufgaben.find(y => y.id === x.aufgabe_id); if (!a) return;
-        h += `<div class="karte" style="margin-bottom:8px"><b class="kt">${esc(a.text)}</b><div class="kz"><span>Laut Nachricht</span><b>${esc(x.grund)}</b></div>
-          ${x.uebernommen || a.erledigt ? `<p class="erledigt">${ic('i-haken')}Abgehakt</p>` : `<div class="knoepfe"><button class="knopf ja" data-a="ve-ok" data-i="${i}">Abhaken</button></div>`}</div>`;
-      });
-    }
+    (v.entwuerfe || []).forEach((x, i) => {
+      const k = kontakt(x.kontakt_id) || (i === 0 ? kontakt(e.kontaktId) : null);
+      const adr = antwortAdresse(e, x, k, i);
+      const ziel = x.kanal === 'wa' ? (k?.tel ? 'Antwort per WhatsApp' : 'WhatsApp (Nummer fehlt, du wählst den Chat)') : x.kanal === 'mail' ? (adr ? 'E-Mail an ' + adr : 'E-Mail (Adresse fehlt)') : 'Rückruf';
+      const mehrere = (v.entwuerfe || []).length > 1;
+      h += `<h3 class="pk-abschn"><span><span class="pk-ziel">${esc(ziel)}</span>${mehrere || (x.empfaenger && x.empfaenger !== name) ? ' · ' + esc(x.empfaenger || k?.name || '') : ''}</span>${x.gesendet ? '' : `<button data-a="ew-bearbeiten" data-i="${i}">Bearbeiten</button>`}</h3>
+        ${x.kanal === 'mail' && x.betreff ? `<div class="kz"><span>Betreff</span><b>${esc(x.betreff)}</b></div>` : ''}
+        <div class="entwurf pk-entwurf" id="ew-${i}">${esc(x.text)}</div>
+        ${x.gesendet ? `<p class="erledigt">${ic('i-haken')}${x.extern ? 'Schon selbst beantwortet' : x.kanal === 'tel' ? 'Angerufen' : 'Freigegeben'} ${zeitKurz(x.gesendet)}</p>`
+          : offenE.length > 1 ? `<div class="knoepfe"><button class="knopf" data-a="ew-sprechen" data-i="${i}">${ic('i-mic')}Ändern</button><button class="knopf ja" data-a="ew-senden" data-i="${i}">${sendeText(x, k)}</button></div>` : ''}`;
+    });
+    const anlegen = [];
+    (v.termine || []).forEach((t, i) => {
+      const alt = t.ersetzt_termin_id && S.termine.find(x => x.id === t.ersetzt_termin_id);
+      anlegen.push(`<div class="karte" style="margin-bottom:8px"><b>${ic('i-kal', 'pk-ic')}${esc(t.titel)}</b><div class="kz"><span>${alt ? 'Neu' : 'Wann'}</span><b>${t.datum.split('-').reverse().join('.')} ${t.uhrzeit || 'ganztägig'}</b></div>
+        ${alt ? `<div class="kz"><span>Bisher</span><b style="text-decoration:line-through">${alt.datum.split('-').reverse().join('.')} ${alt.uhrzeit}</b></div>` : ''}
+        ${t.notiz ? `<div class="kz"><span>Notiz</span><b>${esc(t.notiz)}</b></div>` : ''}
+        ${t.uebernommen ? `<p class="erledigt">${ic('i-haken')}Im Kalender</p>` : `<div class="knoepfe"><button class="knopf" data-a="vt-ics" data-i="${i}">${ic('i-kal')}iPhone-Kalender</button><button class="knopf" data-a="vt-ok" data-i="${i}">Jetzt übernehmen</button></div>`}</div>`);
+    });
+    (v.aufgaben_erledigt || []).forEach((x, i) => {
+      const a = S.aufgaben.find(y => y.id === x.aufgabe_id); if (!a) return;
+      anlegen.push(`<div class="karte" style="margin-bottom:8px"><b class="kt">Erledigt? ${esc(a.text)}</b><div class="kz"><span>Laut Nachricht</span><b>${esc(x.grund)}</b></div>
+        ${x.uebernommen || a.erledigt ? `<p class="erledigt">${ic('i-haken')}Abgehakt</p>` : `<div class="knoepfe"><button class="knopf" data-a="ve-ok" data-i="${i}">Abhaken</button></div>`}</div>`);
+    });
     if ((v.aufgaben || []).length) {
-      // Schon übernommen: die echten Aufgaben, antippbar wie überall. Sonst: Vorschau, angelegt wird beim Übernehmen.
       const echte = v.aufgabenUebernommen ? S.aufgaben.filter(a => a.quelle === e.id) : [];
-      h += v.aufgabenUebernommen
-        ? `<h3>Aufgaben</h3>${echte.map(aufgabeZeile).join('') || '<div class="leer">Die Aufgaben aus dieser Nachricht wurden gelöscht.</div>'}`
-        : `<h3>Aufgaben <small class="dezent">werden beim Übernehmen angelegt</small></h3><div class="karte">${v.aufgaben.map(a => `<div class="kz"><span>${a.faellig ? 'bis ' + a.faellig.split('-').reverse().join('.') : 'offen'}</span><b>${esc(a.text)}</b></div>`).join('')}</div>`;
+      anlegen.push(v.aufgabenUebernommen ? (echte.map(aufgabeZeile).join('') || '<div class="leer">Die Aufgaben aus dieser Nachricht wurden gelöscht.</div>')
+        : `<div class="karte">${v.aufgaben.map(a => `<div class="kz"><span>${a.faellig ? 'bis ' + a.faellig.split('-').reverse().join('.') : 'offen'}</span><b>${esc(a.text)}</b></div>`).join('')}</div>`);
     }
+    if (anlegen.length) h += `<h3>${['erledigt', 'abgelegt'].includes(e.status) ? 'Daraus' : 'Wird auch angelegt'}</h3>` + anlegen.join('');
   }
-  // Ein Hauptknopf. Ist die Nachricht schon abgelegt, heißt er „Fertig“ und speichert nur geänderte Zuordnung.
-  h += `<div class="knoepfe" style="margin-top:16px">
-    <button class="knopf dunkel" data-a="erledigen" data-id="${e.id}">${['erledigt', 'abgelegt'].includes(e.status) ? 'Fertig' : 'Übernehmen & erledigt'}</button></div>
-    <div class="knoepfe">${v ? `<button class="knopf klein" data-a="neu-ordnen" data-id="${e.id}" ${kiBereit() ? '' : 'disabled'}>Neu auswerten lassen</button>` : ''}<button class="knopf klein" data-a="eingang-loeschen" data-id="${e.id}" style="color:var(--o-tief)">Löschen</button></div>`;
+  // Fest unten: ein Hauptknopf. Mit genau einer offenen Antwort: senden (und ablegen), links das Mikrofon zum Ändern.
+  const fertig = ['erledigt', 'abgelegt'].includes(e.status);
+  const eine = offenE.length === 1 ? v.entwuerfe.indexOf(offenE[0]) : -1;
+  const ek = eine >= 0 ? (kontakt(offenE[0].kontakt_id) || (eine === 0 ? kontakt(e.kontaktId) : null)) : null;
+  h += `<div class="pk-fuss">${eine >= 0
+      ? `<div class="pk-haupt"><button class="pk-mik" data-a="ew-sprechen" data-i="${eine}" aria-label="Antwort per Sprache ändern">${ic('i-mic')}</button><button class="knopf ja" data-a="ew-senden" data-i="${eine}">${sendeText(offenE[0], ek, true)}</button></div>`
+      : `<div class="pk-haupt"><button class="knopf ja" data-a="erledigen" data-id="${e.id}">${fertig ? 'Fertig' : 'Ablegen'}</button></div>`}
+    <div class="pk-neben">${eine >= 0 ? `<button data-a="erledigen" data-id="${e.id}">${fertig ? 'Fertig' : 'Nur ablegen'}</button>` : ''}${v ? `<button data-a="neu-ordnen" data-id="${e.id}" ${kiBereit() ? '' : 'disabled'}>Neu auswerten</button>` : ''}<button class="rot" data-a="eingang-loeschen" data-id="${e.id}">Löschen</button></div></div>`;
   blatt(h);
   nachrichtKappen();
   $('#blatt').dataset.eingang = e.id;
   absenderZeichnen(e);
   $('#z-projekt').onchange = () => { $('#z-np').hidden = $('#z-projekt').value !== '__frei'; if (!$('#z-np').hidden) $('#z-np-name').focus(); };
+}
+// Beschriftung des Sendeknopfs: direkt per WhatsApp „Senden“, sonst öffnet klaudi WhatsApp/Mail mit dem Text
+function sendeText(x, k, ablegen = false) {
+  if (x.kanal === 'tel') return ic('i-tel') + 'Anrufen';
+  const direkt = x.kanal === 'wa' && waDirekt() && k?.tel;
+  return ablegen ? (direkt ? 'Senden & ablegen' : 'Öffnen & ablegen') : direkt ? 'Senden' : x.kanal === 'mail' ? 'Mail öffnen' : 'WhatsApp öffnen';
 }
 
 // ---------- Absender wählen: Vorschläge (Nummer, WhatsApp-Name ↔ Mail-Kontakt), Suche, neu anlegen ----------
@@ -1040,6 +1154,7 @@ async function schnellBestaetigen(id) {
 
 async function einordnen(e) {
   const vorab = !!(e.vorab && e.vorlage); // Der Server hat die Vorlage schon erstellt: keine eigene KI-Anfrage
+  if (ausgeblendet(e) && !gesperrt(e)) { await stillAblegen(e); render(); return; }
   if (!kiBereit() && !vorab) return;
   if (gesperrt(e)) { await entfernen('eingang', e.id); render(); return; }
   // Hybrid nach aisisto: erst feste Regeln (Nummer, Adresse, frühere Entscheidung), dann Claude
@@ -1369,18 +1484,26 @@ function beteiligteWaehlen(projektId) {
   });
 }
 
+const DAUERN = [[30, '30 Min'], [60, '1 Std'], [120, '2 Std'], [240, 'Halber Tag']];
 function terminFormular(t = {}) {
   blatt(kopfBlatt(t.id ? 'Termin' : 'Neuer Termin') + `
     <label class="feld"><span>Was</span><input id="t-titel" value="${esc(t.titel || '')}" placeholder="z.B. Abnahme Estrich"></label>
     <div class="reihe"><label class="feld"><span>Datum</span><input id="t-datum" type="date" value="${t.datum || S.tagAuswahl}"></label>
     <label class="feld"><span>Uhrzeit</span><input id="t-uhr" type="time" value="${t.uhrzeit || ''}"></label></div>
-    <label class="feld"><span>Dauer (Minuten)</span><input id="t-dauer" type="number" inputmode="numeric" value="${t.dauerMin || 60}"></label>
+    <div class="feld"><span>Dauer</span><div class="dauer" id="t-dauer-wahl">${DAUERN.map(([m, n]) => `<button type="button" class="${(t.dauerMin || 60) === m ? 'an' : ''}" data-min="${m}">${n}</button>`).join('')}<button type="button" class="${DAUERN.some(([m]) => m === (t.dauerMin || 60)) ? '' : 'an'}" data-min="">Andere</button></div>
+      <label class="feld" id="t-dauer-frei" ${DAUERN.some(([m]) => m === (t.dauerMin || 60)) ? 'hidden' : ''}><span>Minuten</span><input id="t-dauer" type="number" inputmode="numeric" value="${t.dauerMin || 60}"></label></div>
     <label class="feld"><span>Erinnerung</span><select id="t-erinn">${[[0, 'keine'], [15, '15 Min. vorher'], [60, '1 Std. vorher'], [120, '2 Std. vorher'], [1440, '1 Tag vorher']].map(([v, n]) => `<option value="${v}" ${(t.erinnerungMin || 0) === v ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
     <label class="feld"><span>Projekt</span><select id="t-projekt">${optionenProjekte(t.projektId)}</select></label>
     <label class="feld"><span>Mit</span><select id="t-kontakt">${optionenKontakte(t.kontaktId)}</select></label>
     <label class="feld"><span>Notiz</span><textarea id="t-notiz" style="min-height:70px">${esc(t.notiz || '')}</textarea></label>
     <div class="knoepfe"><button class="knopf" id="t-ics">${ic('i-kal')}iPhone-Kalender</button><button class="knopf ja" id="t-ok">Speichern</button></div>
     ${t.id ? `<div class="knoepfe"><button class="knopf klein" id="t-weg" style="color:var(--o-tief)">Termin löschen</button></div>` : ''}`);
+  $('#t-dauer-wahl').onclick = ev => {
+    const k = ev.target.closest('button[data-min]'); if (!k) return;
+    $('#t-dauer-wahl').querySelectorAll('button').forEach(x => x.classList.toggle('an', x === k));
+    $('#t-dauer-frei').hidden = !!k.dataset.min;
+    if (k.dataset.min) $('#t-dauer').value = k.dataset.min; else $('#t-dauer').focus();
+  };
   const lies = () => ({ ...t, id: t.id || neueId('t'), titel: $('#t-titel').value.trim(), datum: $('#t-datum').value, uhrzeit: $('#t-uhr').value, dauerMin: +$('#t-dauer').value || 60, erinnerungMin: +$('#t-erinn').value || 0, projektId: $('#t-projekt').value, kontaktId: $('#t-kontakt').value, notiz: $('#t-notiz').value.trim() });
   $('#t-ok').onclick = async () => {
     const n = lies(); if (!n.titel || !n.datum) return toast('Bitte Titel und Datum angeben.');
@@ -1496,6 +1619,12 @@ function sperrListeHtml(liste) {
     <div class="sperr-liste">${sortiert.map(g => `<div class="sperre" data-such="${esc([g.name, g.tel, g.email].filter(Boolean).join(' ').toLowerCase())}"><span><b>${esc(sperrName(g))}</b>${g.name && (g.tel || g.email) ? `<small>${esc(g.tel || g.email)}</small>` : ''}</span><button class="knopf klein" data-a="sperre-weg" data-k="${esc(sperrSchluessel(g))}">Wieder speichern</button></div>`).join('')}</div>
     <p class="hinweis" id="e-sperr-leer" hidden>Kein Absender passt zur Suche.</p></div></details>`;
 }
+function ausblListeHtml(liste) {
+  if (!liste.length) return '<p class="hinweis">Niemand ausgeblendet. Über „Ändern“ an einer Nachricht oder „Auswählen“ lässt sich ein Absender ausblenden: Seine Nachrichten landen dann still im Projekt.</p>';
+  const sortiert = [...liste].sort((a, b) => sperrName(a).localeCompare(sperrName(b), 'de', { sensitivity: 'base', numeric: true }));
+  return `<details class="sperr-wahl" id="e-ausbl"><summary><span id="e-ausbl-anz">${liste.length} Absender ausgeblendet</span></summary><div class="sperr-inhalt"><div class="sperr-liste">
+    ${sortiert.map(g => `<div class="sperre"><span><b>${esc(sperrName(g))}</b>${g.name && (g.tel || g.email) ? `<small>${esc(g.tel || g.email)}</small>` : ''}</span><button class="knopf klein" data-a="ausbl-weg" data-k="${esc(sperrSchluessel(g))}">Wieder zeigen</button></div>`).join('')}</div></div></details>`;
+}
 function sperrFiltern() {
   const q = ($('#e-sperr-such')?.value || '').trim().toLowerCase(), ziffern = q.replace(/\D/g, '').replace(/^0+/, ''); // 0170 … findet auch +49 170 …
   let n = 0;
@@ -1523,6 +1652,8 @@ function einstellungenBlatt() {
     <p class="hinweis" id="e-stimme-hinweis">${STIMM_TIPP}</p>
     ${verbunden() ? `<h3>Verbindungen</h3><div id="verb"><p class="hinweis">Lade den Stand vom Server …</p></div>` : ''}
     ${verbunden() ? `<h3>Kosten</h3><div id="kosten-kurz"><p class="hinweis">Lade die Kosten vom Server …</p></div><div class="knoepfe"><button class="knopf" id="e-kosten">Kosten im Detail</button></div>` : ''}
+    <h3>Ausgeblendet</h3>
+    ${ausblListeHtml(e.ausgeblendet || [])}
     <h3>Nicht speichern</h3>
     ${sperrListeHtml(e.gesperrt || [])}
     <h3>Konto</h3>
@@ -1711,7 +1842,7 @@ async function synchronisieren(laut = false) {
       if (laut) toast(r.empfangen || r.hochgeladen ? `Abgeglichen (${r.hochgeladen} hoch, ${r.empfangen} runter).` : 'Alles aktuell.');
       await ausgehendeEinordnen().catch(() => {});
       await beantworteteSchliessen().catch(() => {});
-      if (kiBereit() || S.eingang.some(e => e.vorab)) neueNachrichtenEinordnen().catch(() => {});
+      if (kiBereit() || S.eingang.some(e => e.vorab || (e.roh && ausgeblendet(e)))) neueNachrichtenEinordnen().catch(() => {});
     } catch (err) {
       if (err.abgemeldet) { S.einst = await einstellungenSpeichern({ ...S.einst, token: '' }); anmeldeBlatt(); }
       else if (laut) toast(err.message, 4000);
@@ -1736,15 +1867,17 @@ async function neueNachrichtenEinordnen() {
   const neu = S.eingang.filter(e => e.roh && e.richtung !== 'aus' && e.status === 'neu' && !S.laeuft.has(e.id) && (!fremdGenommen.has(e.id) || e.vorab))
     .sort((a, b) => (b.vorab ? 1 : 0) - (a.vorab ? 1 : 0) || b.zeit.localeCompare(a.zeit));
   if (!neu.length) return;
-  const meine = [];
+  const meine = []; let still = 0;
   for (const e of neu) {
     if (!(await nehmen(S.einst, e.id).catch(() => false))) { fremdGenommen.add(e.id); continue; }
     fremdGenommen.delete(e.id);
     if (gesperrt(e)) { await entfernen('eingang', e.id); continue; }
     e.roh = false;
+    if (ausgeblendet(e)) { await stillAblegen(e); still++; continue; }
     await speichern('eingang', e);
     meine.push(e);
   }
+  if (still && $('#blatt').hidden) render(); else if (still) zeichneZahl();
   if (meine.length) toast(`${meine.length} neue Nachricht${meine.length > 1 ? 'en' : ''}.`);
   const sofort = meine.filter(e => e.vorab && e.vorlage), mitKi = meine.filter(e => !(e.vorab && e.vorlage));
   for (const e of sofort) await einordnen(e);
@@ -1969,8 +2102,11 @@ async function gmailVerbinden() {
 
 // ---------- Ereignisse ----------
 document.querySelectorAll('.tab').forEach(b => b.onclick = () => { S.tab = b.dataset.tab; S.ansicht = null; S.suche = ''; render(); inhalt.scrollTop = 0; });
-$('#k-home').onclick = () => { S.tab = 'projekte'; S.ansicht = null; render(); inhalt.scrollTop = 0; };
-$('#k-glocke').onclick = () => { const o = offen(); if (o.length) zeigeEingang(o[0].id); else toast('Nichts offen.'); };
+// „Prüfen“ unten: zur gebündelten Prüfliste auf der Startseite
+$('#k-glocke').onclick = () => {
+  S.tab = 'projekte'; S.ansicht = null; S.suche = ''; render();
+  const z = $('#pruefen'); if (z) z.scrollIntoView({ block: 'start' }); else { inhalt.scrollTop = 0; toast('Nichts offen.'); }
+};
 $('#f-sprechen').onclick = () => sprechModus();
 $('#f-mehr').onclick = mehrMenue;
 
@@ -2033,6 +2169,13 @@ document.addEventListener('click', async ev => {
       else if (box) box.outerHTML = sperrListeHtml(g);
       toast('Wird wieder gespeichert.'); break;
     }
+    case 'ausbl-weg': {
+      const g = (S.einst.ausgeblendet || []).filter(x => sperrSchluessel(x) !== b.dataset.k);
+      await einstSpeichern({ ...S.einst, ausgeblendet: g });
+      const box = $('#e-ausbl');
+      if (box && g.length) { b.closest('.sperre').remove(); $('#e-ausbl-anz').textContent = `${g.length} Absender ausgeblendet`; } else if (box) box.outerHTML = ausblListeHtml(g);
+      toast('Kommt wieder unter „Prüfen“.'); break;
+    }
     case 'gmail': gmailVerbinden(); break;
     case 'unipile': try { const d = await worker('/api/unipile', { method: 'POST', body: '{}' }); toast(d.neu ? 'Unipile ist verbunden. Neue WhatsApp-Nachrichten kommen jetzt von selbst.' : 'Unipile war schon verbunden.', 4000); if ($('#verb')) verbindungenLaden(); } catch (err) { toast(err.message, 12000); } break;
     case 'verb-trennen': verbTrennen(b.dataset.art); break;
@@ -2040,7 +2183,37 @@ document.addEventListener('click', async ev => {
     case 'abend-ja': await einstSpeichern({ ...S.einst, abendfrageTag: isoTag(new Date()) }); render(); sprechModus(); break;
     case 'abend-nein': await einstSpeichern({ ...S.einst, abendfrageTag: isoTag(new Date()) }); render(); break;
     case 'kal-abo': kalenderAbo(); break;
-    case 'erledigen': { const e = S.eingang.find(x => x.id === id); const schon = ['erledigt', 'abgelegt'].includes(e.status); await allesUebernehmen(e); blattZu(); if (!schon) toast('Im Projekt abgelegt.'); render(); break; }
+    case 'g-ablegen': await mehrereAblegen(b.dataset.ids.split(',')); break;
+    case 'info-durchsehen': { const info = offen().filter(nurInfo).map(e => e.id); S.auswahl = { ids: new Set(info), nur: info }; render(); inhalt.scrollTop = 0; break; }
+    case 'auswahl-start': S.auswahl = { ids: new Set(), nur: null }; render(); inhalt.scrollTop = 0; break;
+    case 'auswahl-ende': S.auswahl = null; render(); break;
+    case 'auswahl-tog': { const a = S.auswahl.ids; a.has(id) ? a.delete(id) : a.add(id); const st = inhalt.scrollTop; render(); inhalt.scrollTop = st; break; }
+    case 'auswahl-alle': {
+      const liste = S.auswahl.nur || offen().map(e => e.id), alle = liste.every(x => S.auswahl.ids.has(x));
+      S.auswahl.ids = new Set(alle ? [] : liste); const st = inhalt.scrollTop; render(); inhalt.scrollTop = st; break;
+    }
+    case 'ausw-ablegen': { const ids = [...S.auswahl.ids]; S.auswahl = null; await mehrereAblegen(ids); break; }
+    case 'ausw-loeschen': {
+      const ids = [...S.auswahl.ids]; S.auswahl = null;
+      await mitRueckgaengig(ids, async () => { for (const x of ids) await entfernen('eingang', x); }, ids.length === 1 ? 'Gelöscht.' : `${ids.length} Nachrichten gelöscht.`); break;
+    }
+    case 'ausw-ausblenden': {
+      const liste = [...S.auswahl.ids].map(x => S.eingang.find(e => e.id === x)).filter(Boolean); S.auswahl = null;
+      const betroffen = () => S.eingang.filter(x => x.richtung !== 'aus' && [...OFFEN, 'nichtzugeordnet'].includes(x.status) && liste.some(e => istGesperrt(x, [absenderEintrag(e)]))).map(x => x.id);
+      await mitRueckgaengig(betroffen(), () => absenderAusblenden(liste), 'Ausgeblendet. Ihre Nachrichten landen still im Projekt.'); break;
+    }
+    case 'erledigen': {
+      const e = S.eingang.find(x => x.id === id); const schon = ['erledigt', 'abgelegt'].includes(e.status);
+      if (schon) { await allesUebernehmen(e); blattZu(); render(); break; }
+      await mitRueckgaengig([e.id], () => allesUebernehmen(e), projekt($('#z-projekt')?.value) ? 'Abgelegt in ' + projekt($('#z-projekt').value).name + '.' : 'Abgelegt.');
+      blattZu(); render(); break;
+    }
+    case 'zuord-auf': { const z = $('#z-bereich'); z.hidden = !z.hidden; b.setAttribute('aria-expanded', !z.hidden); if (!z.hidden) z.scrollIntoView({ block: 'nearest' }); break; }
+    case 'absender-ausblenden': {
+      const e = S.eingang.find(x => x.id === id); blattZu();
+      const betroffen = S.eingang.filter(x => x.richtung !== 'aus' && [...OFFEN, 'nichtzugeordnet'].includes(x.status) && istGesperrt(x, [absenderEintrag(e)])).map(x => x.id);
+      await mitRueckgaengig(betroffen, () => absenderAusblenden([e]), 'Ausgeblendet. Ihre Nachrichten landen still im Projekt.'); break;
+    }
     case 'kd-ok': {
       const e = blattE(); const r = await kontaktDatumSpeichern(e, b.dataset.art, b.dataset.wert);
       render(); zeigeEingang(e.id);
@@ -2067,7 +2240,11 @@ document.addEventListener('click', async ev => {
     case 'ew-senden': {
       const e = blattE(), i = +b.dataset.i, el = $('#ew-' + i);
       if (el?.tagName === 'TEXTAREA') e.vorlage.entwuerfe[i].text = el.value;
-      await entwurfSenden(e, i); render(); if (!$('#blatt').hidden) zeigeEingang(e.id); break;
+      await entwurfSenden(e, i); render();
+      // Alles raus und abgelegt: Blatt zu (bei Direktversand steht „Gesendet.“ schon im Hinweis)
+      if (e.status === 'erledigt') { blattZu(); if (!/Gesendet/.test($('#toast').textContent) || $('#toast').hidden) toast(projekt(e.projektId) ? 'Abgelegt in ' + projekt(e.projektId).name + '.' : 'Abgelegt.'); }
+      else if (!$('#blatt').hidden) zeigeEingang(e.id);
+      break;
     }
     case 'vt-ok': { const e = blattE(); await zuordnungAnwenden(e); await terminUebernehmen(e, +b.dataset.i); toast('Termin übernommen.'); render(); zeigeEingang(e.id); break; }
     case 'vt-ics': {

@@ -35,8 +35,13 @@ async function geraet() {
 }
 async function oeffnen(p, id) {
   await p.evaluate(id => { const b = document.createElement('button'); b.dataset.a = 'eingang'; b.dataset.id = id; b.hidden = true; document.body.append(b); b.click(); b.remove(); }, id);
-  await p.locator('#blatt .nachricht').waitFor();
+  await p.locator('#blatt .nachricht').waitFor({ state: 'attached' });
+  // 1.17: Original bei ausgewerteten Nachrichten zugeklappt – aufklappen wie ein Nutzer
+  const orig = p.locator('#blatt details.pk-original');
+  if (await orig.count() && !(await orig.evaluate(d => d.open))) await orig.locator(':scope > summary').click();
 }
+// 1.17: Hauptknopf steht fest unten im Blatt, ohne Scrollen sichtbar
+const unten = (p, sel) => p.evaluate(s => { const b = document.querySelector('#blatt ' + s).getBoundingClientRect(); return b.bottom <= innerHeight + 1 && b.top >= 0; }, sel);
 // Abstand des Knopfs vom oberen Rand des Blatts (so weit muss man scrollen)
 const tiefe = (p, sel) => p.evaluate(s => { const h = document.querySelector('#blatt .blatt-huelle'), b = [...h.querySelectorAll(s)].pop(); return b.getBoundingClientRect().top - h.getBoundingClientRect().top + h.scrollTop; }, sel);
 
@@ -48,8 +53,7 @@ test('Lange Mail: höchstens halbe Bildschirmhöhe, „Ganze Nachricht zeigen“
   const vh = await p.evaluate(() => innerHeight);
   assert.ok(hoehe <= vh * 0.46, `Kern ${hoehe}px bei ${vh}px Bildschirm`);
   await p.locator('#blatt [data-a="n-mehr"]').waitFor({ state: 'visible' });
-  const knopfVorher = await tiefe(p, '[data-a="erledigen"]');
-  assert.ok(knopfVorher < vh * 2.2, `Übernehmen-Knopf bei ${knopfVorher}px, Bildschirm ${vh}px`);
+  assert.ok(await unten(p, '.pk-fuss [data-a="erledigen"]'), 'Ablegen-Knopf ohne Scrollen sichtbar');
   // Beiwerk eingeklappt, Titel stimmt
   const rest = p.locator('#blatt details.n-rest');
   assert.equal(await rest.evaluate(x => x.open), false);
@@ -60,8 +64,7 @@ test('Lange Mail: höchstens halbe Bildschirmhöhe, „Ganze Nachricht zeigen“
   assert.equal(await p.locator('#blatt [data-a="n-mehr"]').innerText(), 'Weniger zeigen');
   assert.ok(await kern.evaluate(x => x.scrollHeight <= x.clientHeight + 1 && !x.classList.contains('gekappt')));
   await p.getByText('Ende des Protokolls.').first().waitFor({ state: 'visible' });
-  const knopfAuf = await tiefe(p, '[data-a="erledigen"]');
-  assert.ok(knopfAuf - knopfVorher > vh, `aufgeklappt muss deutlich länger sein (${knopfVorher} → ${knopfAuf})`);
+  assert.ok(await unten(p, '.pk-fuss [data-a="erledigen"]'), 'aufgeklappt bleibt der Ablegen-Knopf unten sichtbar');
   await p.click('#blatt [data-a="n-mehr"]');
   assert.equal(await p.locator('#blatt [data-a="n-mehr"]').innerText(), 'Ganze Nachricht zeigen');
   // Beiwerk aufklappen
@@ -97,7 +100,7 @@ test('Kurze WhatsApp: unverändert, kein Knopf, nichts eingeklappt; ausgewertete
   assert.equal(await p.locator('#blatt .n-kern.gekappt').count(), 0);
   assert.equal(await p.locator('#blatt [data-a="n-mehr"]').isVisible(), false);
   assert.equal(await p.locator('#blatt details.n-rest').count(), 0);
-  await p.getByText('Neu auswerten lassen').first().waitFor({ state: 'visible' });
+  await p.getByText('Neu auswerten', { exact: true }).first().waitFor({ state: 'visible' });
   assert.deepEqual(p.fehler, []);
   await ctx.close();
 });
