@@ -85,7 +85,7 @@ test('Zuordnung: sicher und nichts zu tun → still abgelegt, ohne Antwortbedarf
   // Projekt öffnen → gelesen, Chip weg
   await p.click('[data-a="projekt"]:has-text("Testhaus Alpha")');
   await text(p, 'Erika: Kabel im EG liegt.');
-  await p.click('#k-home');
+  await p.click('.tab[data-tab="projekte"]');
   // nach kurzer Zeit gilt die Nachricht als gelesen, der Chip verschwindet auch auf der Startseite
   await p.waitForFunction(() => ![...document.querySelectorAll('[data-a="projekt"]')].some(b => b.textContent.includes('Testhaus Alpha') && b.querySelector('.chip')), null, { timeout: 4000 });
   assert.deepEqual(p.fehler, []);
@@ -221,11 +221,15 @@ test('Baustellentauglich: große Schrift und daumengroße Tasten auf allen Seite
   assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth && innerWidth === 390), 'Seite passt in die iPhone-Breite');
   const fuss = await p.$eval('#f-mehr', el => el.getBoundingClientRect().right);
   assert.ok(fuss <= 390, 'Mehr-Taste liegt ganz im Bild');
-  for (const sel of ['#f-sprechen', '#f-mehr']) assert.ok((await groesse(sel)).h >= 64, sel + ' ist daumengroß');
+  // 1.17: Sprechen und Reiter unten groß (Handwerkerhände), „Mehr“ selten gebraucht oben
+  assert.ok((await groesse('#f-sprechen')).h >= 64, '#f-sprechen ist daumengroß');
+  assert.ok((await groesse('#f-sprechen .mik')).h >= 80, 'Mikrofon 84 px');
+  assert.ok((await groesse('#f-mehr')).h >= 44, '#f-mehr mindestens 44 px');
+  assert.ok((await groesse('#k-glocke')).h >= 70, 'Prüfen unten groß');
   assert.equal(await p.$eval('.sch-txt', el => el.scrollWidth <= el.clientWidth), true, '„Tippen zum Sprechen“ wird nicht abgeschnitten');
   for (const t of ['projekte', 'kontakte', 'kalender']) {
     await p.click(`.tab[data-tab="${t}"]`);
-    assert.ok((await groesse(`.tab[data-tab="${t}"]`)).h >= 52);
+    assert.ok((await groesse(`.tab[data-tab="${t}"]`)).h >= 70);
     // keine Schrift im Inhalt unter 14 px, nichts ragt seitlich heraus
     const klein = await p.evaluate(() => [...document.querySelectorAll('#inhalt *')].filter(el => el.childNodes.length && [...el.childNodes].some(n => n.nodeType === 3 && n.textContent.trim()) && el.offsetParent && parseFloat(getComputedStyle(el).fontSize) < 14).map(el => el.className + ':' + el.textContent.slice(0, 20)));
     assert.deepEqual(klein, [], t + ': Schrift zu klein');
@@ -249,6 +253,7 @@ test('Wochentag und Kollision werden nachgerechnet und gewarnt', async () => {
     termine: [{ titel: 'Elektro Nacharbeit', datum: isoIn(3), uhrzeit: '10:30', dauer_min: 0, notiz: '', kontakt_id: 'k_1', ersetzt_termin_id: '' }] });
   await erfassen(p, { von: 'Erika Elektro', text: 'Können wir Freitag machen?' });
   await text(p, 'Bitte kurz prüfen');
+  await p.click('.gruppe [data-a="eingang"]:has-text("Erika Elektro")');
   await text(p, 'ist ein Donnerstag');
   const e = (await eingang(p)).find(e => e.status === 'vorgelegt');
   assert.ok(e.vorlage.warnungen.some(w => /überschneidet sich mit „Abnahme Elektro“/.test(w)), JSON.stringify(e.vorlage.warnungen));
@@ -339,7 +344,7 @@ test('Suche über Name, Straße, Nummer; Archiv; Abendfrage; Einstellungen', asy
   await p.click('[data-a="projekt"]:has-text("Testhaus Beta")');
   await p.click('[data-a="projekt-bearbeiten"]');
   await p.selectOption('#p-status', 'abgeschlossen'); await p.click('#p-ok');
-  await p.click('#k-home');
+  await p.click('.tab[data-tab="projekte"]');
   await p.waitForTimeout(200);
   assert.equal(await p.locator('[data-a="projekt"]:has-text("Testhaus Beta")').count(), 0);
   await p.click('[data-a="archiv"]');
@@ -379,19 +384,21 @@ test('Vorlesen: Knopf an jeder Vorlage, beste Stimme automatisch, Stimme und Tem
   p.antwort = () => vorlage({ projekt_id: 'p_a', kontakt_id: 'k_1', titel: 'Abnahme', zusammenfassung: 'Erika fragt, ob die Abnahme Freitag passt.', sicherheit: 0.95, antwort_noetig: true,
     entwuerfe: [{ kontakt_id: 'k_1', empfaenger: 'Erika Elektro', kanal: 'wa', betreff: '', text: 'Freitag passt.' }] });
   await erfassen(p, { von: 'Erika Elektro', text: 'Passt Freitag für die Abnahme?' });
-  await sichtbar(p, '.karte .laut');
-  await p.click('.karte .laut');
+  // 1.17: Prüfliste kompakt, Vorlesen oben in der geöffneten Nachricht (lang drücken liest auch in der Liste)
+  await sichtbar(p, '.gruppe [data-a="eingang"]');
+  await p.click('.gruppe [data-a="eingang"]');
+  await sichtbar(p, '#blatt .laut');
+  await p.click('#blatt .laut');
   let g = await p.evaluate(() => window.__gesagt.at(-1));
   assert.match(g.text, /^WhatsApp von Erika Elektro, heute, \d+:\d\d Uhr\. Passt Freitag für die Abnahme\? Vorschlag für die Antwort an Erika Elektro: Freitag passt\.$/, 'mit Zeitpunkt');
   assert.equal(g.stimme, 'com.apple.voice.premium.de-DE.Anna', 'Premium-Stimme zuerst');
-  assert.equal(await p.locator('.karte .laut.an').count(), 1);
+  assert.equal(await p.locator('#blatt .laut.an').count(), 1);
   // zweites Tippen stoppt
   const stopp = await p.evaluate(() => window.__stopp);
-  await p.click('.karte .laut');
+  await p.click('#blatt .laut');
   assert.equal(await p.evaluate(() => window.__stopp), stopp + 1);
-  assert.equal(await p.locator('.karte .laut.an').count(), 0);
+  assert.equal(await p.locator('#blatt .laut.an').count(), 0);
   // Nachricht geöffnet: Vorlesen-Knopf mit Symbol
-  await p.click('.karte [data-a="eingang"]');
   await sichtbar(p, '#blatt [data-a="vorlesen"] svg');
   await p.click('#blatt [data-a="zu"]');
   // Einstellungen: deutsche Stimmen, Premium zuerst, englische fehlen
@@ -405,7 +412,8 @@ test('Vorlesen: Knopf an jeder Vorlage, beste Stimme automatisch, Stimme und Tem
   await p.fill('#e-tempo', '1.2');
   await p.evaluate(() => window.speechSynthesis._u.onend()); // Probe zu Ende gesprochen
   await p.click('#e-ok');
-  await p.click('.karte .laut');
+  await p.click('.gruppe [data-a="eingang"]');
+  await p.click('#blatt .laut');
   g = await p.evaluate(() => window.__gesagt.at(-1));
   assert.equal(g.stimme, 'markus'); assert.equal(g.tempo, 1.2);
   const ein = await p.evaluate(async () => (await import('/js/db.js')).einstellungen());
@@ -527,10 +535,10 @@ test('Nachricht mit neuer Mail-Adresse: Kontakt mit einem Tipp ergänzen statt A
   await warteBis(async () => (await eingang(p)).some(e => e.status === 'vorgelegt'));
   await p.click('[data-a="eingang"]:has-text("Erika Elektro")');
   // Vor dem Übernehmen: Vorschau mit Hinweis, Kontakt ergänzen mit einem Tipp
-  await text(p, 'werden beim Übernehmen angelegt');
+  await text(p, 'Wird auch angelegt');
   assert.equal(await p.locator('#blatt [data-a="kd-ok"]').count(), 1, 'bekannte Nummer und Adresse nicht nochmal');
-  assert.equal(await p.locator('#blatt [data-a="erledigen"]').innerText(), 'Übernehmen & erledigt');
-  assert.match(await p.locator('#blatt [data-a="neu-ordnen"]').innerText(), /Neu auswerten lassen/);
+  assert.equal(await p.locator('#blatt [data-a="erledigen"]').innerText(), 'Ablegen');
+  assert.match(await p.locator('#blatt [data-a="neu-ordnen"]').innerText(), /Neu auswerten/);
   await p.click('#blatt [data-a="kd-ok"]');
   await text(p, 'Aufgabe abgehakt');
   const k = (await p.evaluate(async () => (await import('/js/db.js')).db.alle('kontakte'))).find(x => x.id === 'k_1');

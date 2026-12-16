@@ -67,12 +67,46 @@ test('Nach Tagen ohne App: Server-Vorlagen sofort, beantwortete Entwürfe abgele
   assert.ok(A.claudeMax <= 2, 'höchstens 2 gleichzeitig, waren ' + A.claudeMax);
   // Anzeige: offene Karte da, beantwortete nicht
   await p.click('.tab[data-tab="projekte"]');
-  await p.getByText('Grau, wie besprochen.').first().waitFor();
+  await p.locator('#inhalt .zeile[data-id="v_offen"]').waitFor();
+  assert.equal(await p.locator('#inhalt .zeile[data-id="v_beantwortet"]').count(), 0);
   assert.doesNotMatch(await p.locator('#inhalt').innerText(), /Fugenfarbe/);
   // In der Nachricht steht, dass schon geantwortet wurde
   await p.evaluate(() => { const x = document.createElement('button'); x.dataset.a = 'eingang'; x.dataset.id = 'v_beantwortet'; x.hidden = true; document.body.append(x); x.click(); x.remove(); });
   await p.getByText('Schon selbst beantwortet').first().waitFor();
   assert.deepEqual(fehler, []);
   A.claudePause = 0; A.claudeAntwort = null;
+  await ctx.close();
+});
+
+test('Ausgeblendeter Absender (1.17): über „Ändern“ ausblenden, nächste Nachricht still ins Projekt, keine KI-Anfrage, nie unter Prüfen', async () => {
+  const b = (await api('/api/login', { body: { passwort: PASSWORT, geraet: 'Server-Seite' } })).token;
+  const rb = (id, x) => ({ s: 'eingang', id, t: Date.now(), obj: { id, richtung: 'ein', kanal: 'mail', von: 'Rundbrief Beispiel', email: 'rundbrief@beispiel-baustoff.de', kontaktId: 'k_r', projektId: '', text: 'Betreff: Preisliste\n\nText ' + id, zeit: new Date().toISOString(), status: 'neu', roh: true, fotos: [], ...x } });
+  await api('/api/sync', { token: b, body: { aenderungen: [
+    { s: 'kontakte', id: 'k_r', t: Date.now(), obj: { id: 'k_r', name: 'Rundbrief Beispiel', email: 'rundbrief@beispiel-baustoff.de' } },
+    { s: 'projekte', id: 'p_r', t: Date.now(), obj: { id: 'p_r', name: 'Rosenweg 4', status: 'läuft', beteiligte: [{ kontaktId: 'k_r' }], vermerke: [] } },
+    rb('r_1', { vorab: 'claude-opus-5-5', vorlage: vorlage({ projekt_id: 'p_r', kontakt_id: 'k_r', antwort_noetig: false, entwuerfe: [], aufgaben: [{ text: 'Preise prüfen', faellig: '' }], titel: 'Preisliste' }) })] } });
+  const ctx = await browser.newContext({ ...devices['iPhone 14'], deviceScaleFactor: 1 });
+  const p = await ctx.newPage(); const fehler = [];
+  p.on('pageerror', e => fehler.push(e.message));
+  await p.goto(APP.url);
+  await p.locator('#a-pw').waitFor();
+  await p.fill('#a-pw', PASSWORT); await p.click('#a-ok');
+  await p.locator('.zeile[data-id="r_1"]').waitFor({ timeout: 15000 });
+  await p.click('.zeile[data-id="r_1"]');
+  await p.click('#blatt [data-a="zuord-auf"]');
+  await p.click('#blatt [data-a="absender-ausblenden"]');
+  await p.locator('#toast .toast-knopf').waitFor();
+  await p.waitForTimeout(2500); // Einstellungen gehen zum Server
+  A.claude.length = 0;
+  await api('/api/sync', { token: b, body: { aenderungen: [rb('r_2')] } });
+  await p.reload();
+  const lesen = id => p.evaluate(async i => (await (await import('/js/db.js')).db.alle('eingang')).find(x => x.id === i), id);
+  for (let t0 = Date.now(); (await lesen('r_2'))?.status !== 'abgelegt'; await p.waitForTimeout(300)) assert.ok(Date.now() - t0 < 15000, 'still abgelegt: ' + (await lesen('r_2'))?.status);
+  const r = await lesen('r_2');
+  assert.equal(r.ausgeblendet, true); assert.equal(r.projektId, 'p_r', 'im Projekt des Kontakts');
+  await p.waitForTimeout(1500);
+  assert.ok(!A.claude.some(c => /Text r_2/.test(JSON.stringify(c.body))), 'keine KI-Anfrage, weder Server noch App');
+  assert.equal(await p.locator('.gruppe .zeile[data-id="r_2"]').count(), 0, 'nicht unter Prüfen: ' + await p.locator('.zeile[data-id="r_2"]').evaluateAll(xs => xs.map(x => x.parentElement.className + '|' + x.parentElement.previousElementSibling?.textContent).join()));
+  assert.deepEqual(fehler, []);
   await ctx.close();
 });

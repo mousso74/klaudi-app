@@ -43,19 +43,17 @@
 <div id="app">
   <header class="kopf">
     <img class="wm" src="assets/wortmarke.svg" alt="klaudi">
-    <button class="rund" id="k-home" aria-label="Start"><svg><use href="#i-home"/></svg></button>
-    <button class="rund" id="k-glocke" aria-label="Offene Vorgänge"><svg><use href="#i-glocke"/></svg><i id="k-zahl" hidden>0</i></button>
+    <button class="rund" id="f-mehr" aria-label="Mehr"><b class="pkt">•••</b></button>
   </header>
-  <nav class="tabs" role="tablist">
+  <main id="inhalt" class="inhalt"></main>
+  <!-- 1.17: alles Tägliche unten in Daumennähe, große Knöpfe, Sprechen in der Mitte -->
+  <nav class="leiste" role="tablist">
     <button class="tab an" data-tab="projekte"><svg><use href="#i-ordner"/></svg>Projekte</button>
     <button class="tab" data-tab="kontakte"><svg><use href="#i-person"/></svg>Kontakte</button>
+    <button class="sprech" id="f-sprechen" aria-label="Sprechen"><span class="mik"><svg><use href="#i-mic"/></svg></span><span class="sch-txt">Sprechen</span></button>
     <button class="tab" data-tab="kalender"><svg><use href="#i-kal"/></svg>Kalender</button>
+    <button class="tab pruefen" id="k-glocke" aria-label="Prüfen"><span class="gl"><svg><use href="#i-glocke"/></svg><i id="k-zahl" hidden>0</i></span>Prüfen</button>
   </nav>
-  <main id="inhalt" class="inhalt"></main>
-  <footer class="fuss">
-    <button class="schieber" id="f-sprechen" aria-label="Sprechen"><span class="mik"><svg><use href="#i-mic"/></svg></span><span class="sch-txt">Tippen zum Sprechen</span><svg class="pf"><use href="#i-pfeil"/></svg></button>
-    <button class="mehr" id="f-mehr" aria-label="Mehr">•••</button>
-  </footer>
 </div>
 
 <div id="blatt" class="blatt" hidden><div class="blatt-huelle"><div class="blatt-griff"></div><div id="blatt-inhalt"></div></div></div>

@@ -303,13 +303,15 @@ test('Lautsprecher-Taste und Abspielbalken arbeiten zusammen', async () => {
   await p.click('.kanaele button[data-kanal="wa"]');
   await p.fill('#f-von', 'Erika Elektro'); await p.fill('#f-text', 'Wann ist die Abnahme?');
   await p.click('[data-a="f-speichern"]');
-  await p.locator('.karte [data-a="vorlesen"]').waitFor();
-  await p.click('.karte [data-a="vorlesen"]');
+  // 1.17: Liste kompakt, Vorlesen sitzt oben in der Prüfkarte
+  await p.click('.gruppe .zeile[data-a="eingang"]:has-text("Erika Elektro")');
+  await p.locator('#blatt [data-a="vorlesen"]').waitFor();
+  await p.click('#blatt [data-a="vorlesen"]');
   assert.match(await gelesen(p), /^WhatsApp von Erika Elektro, heute, .*Wann ist die Abnahme\? Vorschlag für die Antwort an Erika Elektro: Freitag 8 Uhr passt\.$/);
   assert.deepEqual(await balken(p), { an: true, titel: 'WhatsApp von Erika Elektro', zustand: 'Liest vor' });
-  assert.equal(await p.getAttribute('.karte [data-a="vorlesen"]', 'aria-pressed'), 'true');
+  assert.equal(await p.getAttribute('#blatt [data-a="vorlesen"]', 'aria-pressed'), 'true');
   await p.click('#vb-stopp');
-  assert.equal(await p.getAttribute('.karte [data-a="vorlesen"]', 'aria-pressed'), 'false', 'Taste zeigt das Stoppen');
+  assert.equal(await p.getAttribute('#blatt [data-a="vorlesen"]', 'aria-pressed'), 'false', 'Taste zeigt das Stoppen');
   assert.equal((await balken(p)).an, false);
   assert.deepEqual(p.fehler, []);
   await ctx.close();
