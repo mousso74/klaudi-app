@@ -2093,8 +2093,10 @@ function verbZeichnen() {
   h += zeile('gmail', g.an, g.an ? (g.zuletzt ? `Skript hat sich zuletzt gemeldet: ${wann(g.zuletzt)}.` : 'Das Skript hat sich noch nicht gemeldet.') : VERB.gmail.zweck,
     g.an ? kn('gmail', 'Skript') + kn('verb-trennen', 'Trennen', 'gmail') : kn('gmail', 'Verbinden'),
     g.skriptAlt ? 'Es gibt eine neue Fassung des Skripts: Sie lässt Versand- und Buchungsbenachrichtigungen weg und holt Verteiler-Mails (Gmail „Foren“) von bekannten Absendern. Bitte über „Skript“ einmal neu einfügen und „einrichten“ ausführen.' : '');
-  h += zeile('unipile', u.an, !u.eingerichtet ? 'Auf dem Server nicht eingerichtet (UNIPILE_KEY, UNIPILE_ACCOUNT_ID).' : u.an ? (u.zuletzt ? `Letzte Nachricht über Unipile: ${wann(u.zuletzt)}.` : 'Noch keine Nachricht über Unipile.') : VERB.unipile.zweck,
-    !u.eingerichtet ? '' : u.an ? kn('verb-trennen', 'Trennen', 'unipile') : kn('unipile', 'Verbinden'));
+  h += zeile('unipile', u.an && !u.fehler, !u.eingerichtet ? 'Auf dem Server nicht eingerichtet (UNIPILE_KEY, UNIPILE_ACCOUNT_ID).' : u.an ? (u.zuletzt ? `Letzte Nachricht über Unipile: ${wann(u.zuletzt)}.` : 'Noch keine Nachricht über Unipile.') : VERB.unipile.zweck,
+    !u.eingerichtet ? '' : u.an ? kn('verb-trennen', 'Trennen', 'unipile') : kn('unipile', 'Verbinden'),
+    u.an && u.fehler ? `Unipile nimmt gerade nichts an („${u.fehler}“). Meist ist das Abo abgelaufen: im Unipile-Dashboard prüfen. Danach holt klaudi Verpasstes von selbst nach.`
+      : u.an && u.nachholen ? 'Verpasste WhatsApp-Nachrichten werden gerade nachgeholt (alle 5 Minuten ein Teil).' : '');
   const nr = tw.nummern, unsere = (nr || []).filter(n => n.klaudi).map(n => n.nummer);
   const twText = !tw.eingerichtet ? 'Auf dem Server nicht eingerichtet (TWILIO_SID, TWILIO_TOKEN).' : !tw.an ? VERB.twilio.zweck
     : nr && !nr.length ? 'Bei Twilio ist noch keine Nummer gekauft.' : nr && !unsere.length ? `Nummer ${nr.map(n => n.nummer).join(', ')} leitet noch nicht an klaudi.`

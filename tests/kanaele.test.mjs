@@ -367,3 +367,58 @@ test('Kosten: Server zählt Claude, Stimme, Mailbox, Abschreiben und WhatsApp mi
   assert.match(A.twilio.at(-1).url, /StartDate=2020-02-01&EndDate=2020-02-29/);
   assert.equal((await json('/api/kosten?monat=boese', { token: t })).d.monat, d.monat, 'ungültiger Monat → aktueller');
 });
+
+test('Unipile: 5-Minuten-Lauf erneuert das Webhook-Geheimnis einmal, holt Verpasstes gedrosselt nach und meldet ein abgelaufenes Abo', async () => {
+  const t = await login();
+  if (!A.upHooks.length) await json('/api/unipile', { token: t, body: {} });
+  // Der Lauf arbeitet nach der Antwort weiter (waitUntil): warten, bis keine Anfragen an Unipile mehr kommen
+  const lauf = async () => {
+    assert.equal((await fetch(W.url + '/__scheduled?cron=' + encodeURIComponent('*/5 * * * *'))).status, 200);
+    let n = -1; while (n !== A.unipile.length) { n = A.unipile.length; await new Promise(r => setTimeout(r, 600)); }
+  };
+  const altPfad = new URL(A.upHooks.at(-1).url).pathname;
+  // Abo abgelaufen: Fehler in den Verbindungen, sonst nichts
+  A.upKonto = [403, { status: 403, type: 'errors/inactive_subscription', title: 'Forbidden', detail: 'Inactive subscription' }];
+  await lauf();
+  let v = (await json('/api/verbindungen', { token: t })).d.unipile;
+  assert.equal(v.fehler, 'Inactive subscription');
+  assert.equal(new URL(A.upHooks.at(-1).url).pathname, altPfad, 'ohne Abo keine Änderung');
+  A.upKonto = null;
+  // Verpasste Nachrichten: 20 in einem Chat (eine schon da), eine Gruppe, eine zu alte
+  const jetzt = Date.now(), chat = '491702223333@s.whatsapp.net';
+  A.upChatListe = [{ id: chat, timestamp: new Date(jetzt - 1000).toISOString() }, { id: '1203630@g.us', timestamp: new Date(jetzt - 2000).toISOString() }, { id: 'alt@s.whatsapp.net', timestamp: new Date(jetzt - 40 * 864e5).toISOString() }];
+  A.upMsgs = { [chat]: Array.from({ length: 20 }, (_, i) => ({ object: 'Message', id: 'nach' + i, sender_id: chat, text: 'Nachgeholt ' + i, timestamp: new Date(jetzt - (20 - i) * 60000).toISOString(), is_sender: false, attachments: [] })),
+    '1203630@g.us': [{ id: 'grp1', sender_id: '491700000001@s.whatsapp.net', text: 'Gruppe', timestamp: new Date(jetzt - 5000).toISOString() }],
+    'alt@s.whatsapp.net': [{ id: 'alt1', sender_id: 'alt@s.whatsapp.net', text: 'Alt', timestamp: new Date(jetzt - 40 * 864e5).toISOString() }] };
+  // eine Nachricht kam schon über den Webhook
+  const sende = (pfad, b, geheim) => { const roh = JSON.stringify(b); return fetch(W.url + pfad, { method: 'POST', headers: { 'Content-Type': 'application/json', 'unipile-signature': signiert(roh, geheim) }, body: roh }); };
+  assert.equal((await sende(altPfad, { type: 'message.new', account_id: 'acc_01test', payload: { ...A.upMsgs[chat][3], chat_id: chat } })).status, 200);
+  await lauf(); // Abo wieder da: Fehler weg, Geheimnis erneuert
+  v = (await json('/api/verbindungen', { token: t })).d.unipile;
+  assert.equal(v.fehler, ''); assert.equal(v.an, true);
+  assert.equal(A.upHooks.length, 1, 'alter Webhook gelöscht, genau ein neuer');
+  const neuPfad = new URL(A.upHooks[0].url).pathname;
+  assert.notEqual(neuPfad, altPfad); assert.match(neuPfad, /^\/unipile\/[0-9a-f]{48}$/);
+  assert.equal((await sende(altPfad, { type: 'message.new', account_id: 'acc_01test', payload: { id: 'x', chat_id: chat } })).status, 404, 'alter Pfad tot');
+  await lauf(); // Nachholen startet: höchstens 15 je Lauf
+  const nachgeholt = async () => (await alleAenderungen(t)).filter(z => /^up_nach\d+$/.test(z.id) && z.obj);
+  let da = new Set((await nachgeholt()).map(z => z.id));
+  assert.equal(da.size, 16, '1 per Webhook + 15 nachgeholt');
+  assert.equal((await json('/api/verbindungen', { token: t })).d.unipile.nachholen, true);
+  await lauf();
+  const alle = await nachgeholt();
+  da = new Set(alle.map(z => z.id));
+  assert.equal(da.size, 20);
+  assert.equal(alle.filter(z => z.id === 'up_nach3').length, 1, 'keine doppelte Ablage');
+  const e = alle.find(z => z.id === 'up_nach7').obj;
+  assert.equal(e.kanal, 'wa'); assert.equal(e.tel, '+491702223333'); assert.equal(e.text, 'Nachgeholt 7'); assert.equal(e.status, 'neu');
+  const ids = (await alleAenderungen(t)).map(z => z.id);
+  assert.ok(!ids.includes('up_grp1') && !ids.includes('up_alt1'), 'Gruppen und Altes bleiben draußen');
+  assert.equal((await json('/api/verbindungen', { token: t })).d.unipile.nachholen, false, 'fertig');
+  // weiterer Lauf: nichts Neues, keine weitere Erneuerung
+  const hooks = A.upHooks.length; await lauf(); assert.equal(A.upHooks.length, hooks); assert.equal(new URL(A.upHooks[0].url).pathname, neuPfad);
+  // von Hand nochmal nachholen: nichts doppelt
+  assert.equal((await json('/api/unipile/nachholen', { token: t, body: { tage: 3 } })).status, 200);
+  await lauf(); await lauf();
+  assert.equal(new Set((await nachgeholt()).map(z => z.id)).size, 20);
+});
