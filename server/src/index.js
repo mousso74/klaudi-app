@@ -54,6 +54,7 @@ export default {
   // Alle 5 Minuten: neue Nachrichten auswerten (Vorlage der KI). Stündlich (:23) zusätzlich den Projektstand fortschreiben.
   async scheduled(ev, env, ctx) {
     ctx.waitUntil((async () => {
+      await unipilePflege(env).catch(err => console.log('Unipile-Pflege:', err?.message || err));
       await vorauswerten(env).catch(err => console.log('Vorauswerten:', err?.message || err));
       if (ev.cron === STAND_CRON) await standLauf(env).catch(err => console.log('Stand-Lauf:', err?.message || err));
     })());
@@ -135,7 +136,11 @@ export default {
       if (geheim && !(await unipileSignaturOk(roh, req.headers.get('unipile-signature'), geheim))) return new Response('Signatur ungültig', { status: 401 });
       let d = {}; try { d = JSON.parse(roh); } catch {}
       await merke(env, 'unipile_zuletzt', Date.now());
-      if (d.type === 'message.new' && d.payload && (!env.UNIPILE_ACCOUNT_ID || d.account_id === env.UNIPILE_ACCOUNT_ID)) { await unipileAblegen(env, d.account_id || env.UNIPILE_ACCOUNT_ID, d.payload); gleichAuswerten(); await zaehle(env, 'unipile', 'nachricht', 0); }
+      // Viele Nachrichten auf einmal (z. B. Nachlieferung nach Abo-Pause): Fehler abfangen statt abzustürzen; die KI-Auswertung übernimmt der 5-Minuten-Lauf,
+      // was hier verloren geht, holt der Nachhol-Lauf (unipilePflege) über die API.
+      try {
+        if (d.type === 'message.new' && d.payload && (!env.UNIPILE_ACCOUNT_ID || d.account_id === env.UNIPILE_ACCOUNT_ID)) { await unipileAblegen(env, d.account_id || env.UNIPILE_ACCOUNT_ID, d.payload); await zaehle(env, 'unipile', 'nachricht', 0).catch(() => {}); }
+      } catch (err) { console.log('Unipile-Webhook:', err?.message || err); return new Response('Später nochmal', { status: 503, headers: { 'Retry-After': '60' } }); }
       return new Response('ok');
     }
 
@@ -340,6 +345,14 @@ export default {
       if (w.secret) await merkeSecret(env, w.secret);
       await merke(env, 'unipile_an', 1);
       return json({ ok: true, neu: true });
+    }
+
+    // Verpasste WhatsApp-Nachrichten nachholen (läuft gedrosselt im 5-Minuten-Lauf)
+    if (url.pathname === '/api/unipile/nachholen' && req.method === 'POST') {
+      if (!env.UNIPILE_KEY || !env.UNIPILE_ACCOUNT_ID) return json({ fehler: 'Unipile ist auf dem Server nicht eingerichtet.' }, 501);
+      const { tage = 14 } = await req.json().catch(() => ({}));
+      await merke(env, 'unipile_nachholen', JSON.stringify({ seit: Date.now() - Math.min(Math.max(Number(tage) || 14, 1), 60) * TAG, chats: null, neu: 0 }));
+      return json({ ok: true });
     }
 
     // ---------- Verbindungen: Status aller Anbindungen und Trennen ----------
@@ -682,7 +695,7 @@ async function twilioNummern(env, origin) {
   return (d.incoming_phone_numbers || []).map(n => ({ sid: n.sid, nummer: n.phone_number, klaudi: String(n.voice_url || '') === `${origin}/twilio/anruf` }));
 }
 async function verbindungen(env, origin) {
-  const m = Object.fromEntries((await env.DB.prepare(`SELECT k, v FROM meta WHERE k IN ('kal','kal_zuletzt','mail','mail_zuletzt','unipile_secret','unipile_an','unipile_zuletzt','twilio_aus','twilio_zuletzt')`).all()).results.map(z => [z.k, z.v]));
+  const m = Object.fromEntries((await env.DB.prepare(`SELECT k, v FROM meta WHERE k IN ('kal','kal_zuletzt','mail','mail_zuletzt','unipile_secret','unipile_an','unipile_zuletzt','unipile_fehler','unipile_nachholen','twilio_aus','twilio_zuletzt')`).all()).results.map(z => [z.k, z.v]));
   const zahl = v => v ? Number(v) : null;
   let mz = null; try { mz = m.mail_zuletzt ? JSON.parse(m.mail_zuletzt) : null; } catch {}
   const twilioDa = !!(env.TWILIO_SID && env.TWILIO_TOKEN);
@@ -690,7 +703,7 @@ async function verbindungen(env, origin) {
   return {
     kalender: { an: !!m.kal, zuletzt: zahl(m.kal_zuletzt) },
     gmail: { an: !!m.mail, zuletzt: mz?.t || null, skriptAlt: !!(m.mail && mz && mz.v < 5), skriptVersion: mz?.v || null },
-    unipile: { eingerichtet: !!(env.UNIPILE_KEY && env.UNIPILE_ACCOUNT_ID), an: !!(env.UNIPILE_KEY && env.UNIPILE_ACCOUNT_ID && (m.unipile_an || m.unipile_secret)), zuletzt: zahl(m.unipile_zuletzt) },
+    unipile: { eingerichtet: !!(env.UNIPILE_KEY && env.UNIPILE_ACCOUNT_ID), an: !!(env.UNIPILE_KEY && env.UNIPILE_ACCOUNT_ID && (m.unipile_an || m.unipile_secret)), zuletzt: zahl(m.unipile_zuletzt), fehler: m.unipile_fehler || '', nachholen: !!m.unipile_nachholen },
     twilio: { eingerichtet: twilioDa, an: twilioDa && !m.twilio_aus, zuletzt: zahl(m.twilio_zuletzt), nummern: nummern && nummern.map(({ nummer, klaudi }) => ({ nummer, klaudi })) },
   };
 }
@@ -797,6 +810,101 @@ async function unipileAblegen(env, acc, m) {
     else e.text = (e.text ? e.text + '\n' : '') + `[Anhang: ${a.filename || a.type || mime || 'Datei'}]`;
   }
   await schreiben(env, { s: 'eingang', id, t: 1, geloescht: false, obj: e }, 'server');
+}
+
+// ---------- Unipile-Pflege im 5-Minuten-Lauf: Abo prüfen, Webhook-Geheimnis einmal erneuern, Verpasstes nachholen ----------
+const UNIPILE_ROTATION = '2026-12-18';
+const NACHHOLEN_JE_LAUF = 15;
+const liste = d => Array.isArray(d) ? d : (d?.items || d?.data || []);
+const zeitVon = x => { const t = x?.timestamp ?? x?.updated_at ?? x?.last_message_at ?? x?.created_at; const n = typeof t === 'number' ? (t < 1e12 ? t * 1000 : t) : Date.parse(t || ''); return Number.isFinite(n) ? n : 0; };
+async function meta(env, k) { return (await env.DB.prepare('SELECT v FROM meta WHERE k = ?').bind(k).first())?.v; }
+export async function unipilePflege(env) {
+  if (!env.UNIPILE_KEY || !env.UNIPILE_ACCOUNT_ID || await meta(env, 'unipile_aus')) return;
+  const acc = encodeURIComponent(env.UNIPILE_ACCOUNT_ID);
+  // Abo/Konto: 401/403 (z. B. „Inactive subscription“) als Fehler merken, damit die App nicht „verbunden“ zeigt
+  const r = await unipile(env, `/accounts/${acc}`).catch(() => null);
+  if (!r) return;
+  if (r.status === 401 || r.status === 403 || r.status === 402) {
+    const d = await r.json().catch(() => ({}));
+    await merke(env, 'unipile_fehler', String(d.detail || d.title || `Unipile antwortet ${r.status}`).slice(0, 200));
+    return;
+  }
+  if (!r.ok) return;
+  await env.DB.prepare(`DELETE FROM meta WHERE k = 'unipile_fehler'`).run();
+  const k = await meta(env, 'unipile');
+  if (k && (await meta(env, 'unipile_rotiert')) !== UNIPILE_ROTATION) await unipileErneuern(env, k);
+  else if (k && !(await meta(env, 'unipile_nachgeholt'))) { await merke(env, 'unipile_nachgeholt', 1); if (!(await meta(env, 'unipile_nachholen'))) await merke(env, 'unipile_nachholen', JSON.stringify({ seit: Date.now() - 14 * TAG, chats: null, neu: 0 })); }
+  await unipileNachholen(env, acc);
+}
+// Webhook mit neuem Schlüssel im Pfad und neuem Signatur-Geheimnis anlegen, dann den alten löschen
+async function unipileErneuern(env, alt) {
+  const lr = await unipile(env, '/webhooks/endpoints').catch(() => null);
+  if (!lr?.ok) return;
+  const alle = liste(await lr.json().catch(() => ({})));
+  const alter = alle.find(w => String(w.url || '').endsWith('/unipile/' + alt));
+  if (!alter) { await merke(env, 'unipile_rotiert', UNIPILE_ROTATION); return; }
+  const origin = String(alter.url).slice(0, -('/unipile/' + alt).length);
+  const neu = zufall(24);
+  const r = await unipile(env, '/webhooks/endpoints/', { method: 'POST', body: JSON.stringify({ url: `${origin}/unipile/${neu}`, trigger_events: ['message.new'], account_ids: [env.UNIPILE_ACCOUNT_ID], description: 'klaudi' }) });
+  const w = await r.json().catch(() => ({}));
+  if (!r.ok || !w.secret) return;
+  await env.DB.batch([
+    env.DB.prepare(`INSERT OR REPLACE INTO meta (k, v) VALUES ('unipile', ?)`).bind(neu),
+    env.DB.prepare(`INSERT OR REPLACE INTO meta (k, v) VALUES ('unipile_secret', ?)`).bind(String(w.secret)),
+    env.DB.prepare(`INSERT OR REPLACE INTO meta (k, v) VALUES ('unipile_rotiert', ?)`).bind(UNIPILE_ROTATION),
+  ]);
+  for (const x of alle.filter(x => String(x.url || '').startsWith(origin + '/unipile/'))) await unipile(env, `/webhooks/endpoints/${encodeURIComponent(x.id)}`, { method: 'DELETE' }).catch(() => null);
+}
+// Gedrosselt: je Lauf höchstens NACHHOLEN_JE_LAUF neue Nachrichten, Stand in meta 'unipile_nachholen'
+async function unipileNachholen(env, acc) {
+  const roh = await meta(env, 'unipile_nachholen');
+  if (!roh) return;
+  let st; try { st = JSON.parse(roh); } catch { st = null; }
+  if (!st?.seit) { await env.DB.prepare(`DELETE FROM meta WHERE k = 'unipile_nachholen'`).run(); return; }
+  if (!Array.isArray(st.chats)) {
+    st.chats = [];
+    let cursor = '';
+    for (let seite = 0; seite < 5; seite++) {
+      const r = await unipile(env, `/${acc}/chats?limit=100${cursor ? '&cursor=' + encodeURIComponent(cursor) : ''}`).catch(() => null);
+      if (!r?.ok) return; // nächster Lauf versucht es wieder
+      const d = await r.json().catch(() => ({}));
+      const cs = liste(d);
+      for (const c of cs) { const z = zeitVon(c); if (c.id && (!z || z >= st.seit)) st.chats.push(String(c.id)); }
+      const aelteste = Math.min(...cs.map(zeitVon).filter(Boolean));
+      cursor = d.next_cursor || d.cursor || '';
+      if (!cursor || !cs.length || (Number.isFinite(aelteste) && aelteste < st.seit)) break;
+    }
+    await merke(env, 'unipile_nachholen', JSON.stringify(st));
+  }
+  let budget = NACHHOLEN_JE_LAUF;
+  // Je Chat in Zeitfolge; st.ab/st.abId = zuletzt bearbeitete Nachricht (abgelegt, übersprungen oder fehlgeschlagen), damit nichts hängen bleibt
+  const nach = (m, t, id) => zeitVon(m) > t || (zeitVon(m) === t && unipileId(m.id) > id);
+  while (st.chats.length && budget > 0) {
+    const chat = st.chats[0];
+    const r = await unipile(env, `/${acc}/chats/${encodeURIComponent(chat)}/messages?limit=100`).catch(() => null);
+    if (!r?.ok) { st.chats.shift(); st.ab = 0; st.abId = ''; continue; }
+    const ms = liste(await r.json().catch(() => ({}))).filter(m => m?.id && zeitVon(m) >= st.seit && nach(m, st.ab || 0, st.abId || ''))
+      .map(m => ({ chat_id: chat, ...m })).sort((x, y) => zeitVon(x) - zeitVon(y) || (unipileId(x.id) < unipileId(y.id) ? -1 : 1));
+    const ids = ms.map(m => unipileId(m.id));
+    const da = new Set();
+    for (let i = 0; i < ids.length; i += 50) {
+      const teil = ids.slice(i, i + 50);
+      const { results = [] } = await env.DB.prepare(`SELECT id FROM daten WHERE s = 'eingang' AND id IN (${teil.map(() => '?').join(',')})`).bind(...teil).all();
+      for (const z of results) da.add(z.id);
+    }
+    let fertig = true;
+    for (const m of ms) {
+      if (!da.has(unipileId(m.id))) {
+        if (budget <= 0) { fertig = false; break; }
+        budget--;
+        try { await unipileAblegen(env, env.UNIPILE_ACCOUNT_ID, m); st.neu = (st.neu || 0) + 1; } catch (err) { console.log('Nachholen:', err?.message || err); }
+      }
+      st.ab = zeitVon(m); st.abId = unipileId(m.id);
+    }
+    if (fertig) { st.chats.shift(); st.ab = 0; st.abId = ''; }
+  }
+  if (st.chats.length) await merke(env, 'unipile_nachholen', JSON.stringify(st));
+  else await env.DB.prepare(`DELETE FROM meta WHERE k = 'unipile_nachholen'`).run();
 }
 
 // ---------- Twilio (Mailbox) ----------

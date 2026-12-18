@@ -270,6 +270,8 @@ test('Langes Drücken liest vor (Nachricht, Projekt, Termin, Aufgabe), kurzes Ti
   await p.click('#blatt [data-a="zu"]');
   await p.click('.tab[data-tab="kalender"]');
   const tag = await p.evaluate(async () => (await import('/js/db.js')).db.alle('termine').then(l => l[0].datum));
+  // Termin liegt je nach Wochentag in der nächsten Woche
+  if (!(await p.locator(`[data-a="tag"][data-d="${tag}"]`).count())) await p.click('[data-a="woche"][data-d="7"]');
   await halten(p, `[data-a="tag"][data-d="${tag}"]`);
   assert.match(await gelesen(p), /^Ein Termin, \w+ \d+\. \w+\. 10:00 Uhr: Abnahme Elektro/);
   // Kontakte: gedrückt halten → letzte Nachricht des Kontakts
