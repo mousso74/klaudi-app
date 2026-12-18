@@ -1,6 +1,6 @@
 name: Unipile prüfen (Diagnose)
 # Nur auf dem Diagnose-Branch. Gibt nur Status, Zeiten und Zahlen aus (Log ist öffentlich), keine Namen oder Nummern.
-# Lauf 2026-12-18 nach Abo-Abschluss
+# Lauf 2026-12-18 nach 1.17.1
 on:
   push:
     branches: [claude/unipile-check-1797598294]
@@ -33,6 +33,6 @@ jobs:
           [ -z "$t" -o "$t" = null ] && { echo "Login fehlgeschlagen"; exit 0; }
           H="x-klaudi-token: $t"
           echo "== status"; curl -s -m 30 "$S/api/status" -H "$H" | jq -c '{version, unipile, whatsapp}' 2>/dev/null || echo 'nicht lesbar'
-          echo "== verbindungen.unipile"; curl -s -m 30 "$S/api/verbindungen" -H "$H" | jq -c '.unipile | {eingerichtet, an, zuletzt_iso: (if .zuletzt then (.zuletzt/1000|todate) else null end)}' 2>/dev/null || echo 'nicht lesbar'
+          echo "== verbindungen.unipile"; curl -s -m 30 "$S/api/verbindungen" -H "$H" | jq -c '.unipile | {eingerichtet, an, fehler, nachholen, zuletzt_iso: (if .zuletzt then (.zuletzt/1000|todate) else null end)}' 2>/dev/null || echo 'nicht lesbar'
           echo "== twilio/gmail zuletzt"; curl -s -m 30 "$S/api/verbindungen" -H "$H" | jq -c '{gmail: .gmail.zuletzt, twilio: (if .twilio.zuletzt then (.twilio.zuletzt/1000|todate) else null end)}' 2>/dev/null || echo 'nicht lesbar'
           curl -s -m 30 -X POST "$S/api/logout" -H "$H" >/dev/null
