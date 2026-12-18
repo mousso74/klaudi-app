@@ -44,6 +44,7 @@ const text = (p, t, timeout = 8000) => p.getByText(t, { exact: false }).first().
 const weg = (p, t, timeout = 8000) => p.waitForFunction(x => !document.querySelector('#inhalt').innerText.includes(x), t, { timeout });
 // Ab 1.14 steht die ganze Projektliste eingeklappt unter „Heute“: ob ein Projekt angekommen ist, über die Suche prüfen
 async function projektDa(p, name, timeout = 8000) {
+  await p.click('.tab[data-tab="projekte"]'); // 1.18: Start ist „Home“
   await sichtbar(p, '#suche', timeout);
   await p.fill('#suche', name);
   await p.locator('#inhalt .plist[data-a="projekt"]', { hasText: name }).first().waitFor({ state: 'visible', timeout });
@@ -139,6 +140,7 @@ test('Zwei iPhones: Anmeldung, Startpaket, Sync, Löschen, WhatsApp, Claude übe
   await abgleichen(a.p); await abgleichen(b.p);
   // 1.17: Liste kompakt, Entwurf steht in der Prüfkarte
   for (const g of [a, b]) {
+    await g.p.click('#k-home'); await g.p.click('[data-a="pruefen-auf"]'); // 1.18: Prüfliste hinter der Kachel
     await text(g.p, 'Erika Elektro'); // Kontakt über die Nummer erkannt
     await g.p.click('.gruppe .zeile[data-a="eingang"]:has-text("Erika Elektro")');
     await text(g.p, 'Danke, passt. Abnahme wie geplant.');
@@ -185,6 +187,7 @@ test('Zwei iPhones: Anmeldung, Startpaket, Sync, Löschen, WhatsApp, Claude übe
   const rm = await fetch(ziel, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nachrichten: [{ id: 'mail1', von: 'Erika Elektro', email: 'erika@example.com', cc: '', betreff: 'Abnahme', text: 'Passt Freitag für die Abnahme?', zeit: new Date().toISOString(), anhaenge: [] }] }) });
   assert.equal(rm.status, 200);
   await abgleichen(a.p);
+  await a.p.click('#k-home'); await a.p.locator('[data-a="pruefen-auf"]').waitFor(); await a.p.click('[data-a="pruefen-auf"]');
   await text(a.p, 'Erika fragt per Mail nach der Abnahme.');
   assert.match(JSON.stringify(A.claude.slice(vorMail).map(x => x.body.messages)), /E-Mail erika@example.com/);
   A.claudeAntwort = () => VORLAGE;
@@ -261,6 +264,7 @@ test('Ohne Server: lokal mit eigenem Schlüssel, Eingang ordnen, per WhatsApp-Li
   await p.click('#f-mehr'); await p.click('#blatt [data-m="neu"]');
   await p.fill('#f-von', 'Gisela Berger'); await p.fill('#f-text', 'Die Heizung tropft wieder.');
   await p.click('[data-a="f-speichern"]');
+  await p.click('#k-home'); await p.click('[data-a="pruefen-auf"]');
   await p.click('.zeile[data-a="eingang"]:has-text("Gisela Berger")');
   await text(p, 'Hallo Frau Berger, Donnerstag 8 Uhr?');
   assert.equal(anth.length, 1, JSON.stringify(anth.map(x => x.headers)));
@@ -287,6 +291,7 @@ test('Alle Ansichten rendern ohne Fehler (Projekte, Projekt, Kontakte, Kalender,
   await p.click('#a-lokal');
   await p.click('#e-demo').catch(async () => { await p.click('#f-mehr'); await p.click('#blatt [data-m="einst"]'); await p.click('#e-demo'); });
   await p.waitForTimeout(500);
+  await p.click('.tab[data-tab="projekte"]');
   await p.click('[data-a="projekt"]');
   await p.waitForTimeout(200);
   for (const tab of ['kontakte', 'kalender', 'projekte']) { await p.click(`.tab[data-tab="${tab}"]`); await p.waitForTimeout(200); }
@@ -364,6 +369,7 @@ test('WhatsApp von unbekannter Nummer: Name sichtbar, Vorschlag aus Mail-Kontakt
   await warte(async () => (await liste()).find(e => e.id === 'wa_wamid.anna1')?.status === 'nichtzugeordnet');
 
   // Eingang öffnen: Name statt nur Nummer, Nummer daneben, Vorschlag aus dem Mail-Kontakt
+  await a.p.click('#k-home'); await a.p.click('[data-a="pruefen-auf"]');
   await a.p.click('[data-a="nz-liste"]');
   await a.p.click('[data-a="eingang"][data-id="wa_wamid.anna1"]');
   await sichtbar(a.p, '#z-k-box .zk-treffer');
@@ -401,7 +407,7 @@ test('WhatsApp von unbekannter Nummer: Name sichtbar, Vorschlag aus Mail-Kontakt
   await wa('wamid.neu1', '491516666666', 'Theo Trocken', 'Estrich ist fertig.');
   await abgleichen(a.p);
   await warte(async () => (await liste()).find(e => e.id === 'wa_wamid.neu1')?.status === 'nichtzugeordnet');
-  await a.p.click('.tab[data-tab="projekte"]');
+  await a.p.click('#k-home'); await a.p.click('[data-a="pruefen-auf"]');
   await a.p.click('[data-a="nz-liste"]');
   await a.p.click('[data-a="eingang"][data-id="wa_wamid.neu1"]');
   await sichtbar(a.p, '#z-k-box [data-a="zk-neu"]');
@@ -424,7 +430,7 @@ test('WhatsApp von unbekannter Nummer: Name sichtbar, Vorschlag aus Mail-Kontakt
 test('KI wählen: ChatGPT da, Kimi ausgegraut, Einordnen mit ChatGPT, KI vergleichen', async () => {
   const a = await geraet(APP.url);
   await anmelden(a.p);
-  await text(a.p, 'Testhaus');
+  await projektDa(a.p, 'Testhaus');
   await a.p.click('#f-mehr'); await a.p.click('#blatt [data-m="einst"]'); await sichtbar(a.p, '#e-modell');
   // Live-Liste vom Server ist da: GPT-6.1 Terra (nicht in der festen Liste) erscheint
   await a.p.waitForFunction(() => [...document.querySelectorAll('#e-modell option')].some(o => o.value === 'gpt-6.1-terra'), null, { timeout: 8000 });

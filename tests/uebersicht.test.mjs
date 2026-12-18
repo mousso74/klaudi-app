@@ -1,7 +1,7 @@
 // Einheitliche Übersicht (1.14): Kontakte „Heute“, Projekte nach Lautstärke, Aufgaben heute fällig
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { kommunikation, projekteHeute, aufgabenHeute, ueberfaellig, partnerSchluessel, kuerzen, kommKurz, projektKurz, terminVorbei } from '../js/uebersicht.js';
+import { kommunikation, projekteHeute, aufgabenHeute, ueberfaellig, partnerSchluessel, kuerzen, kommKurz, projektKurz, terminVorbei, rueckrufe, termineHeute, gleichDran } from '../js/uebersicht.js';
 
 const HEUTE = '2026-12-01';
 const z = (tag, uhr) => new Date(`${tag}T${uhr}:00`).toISOString();
@@ -101,4 +101,27 @@ test('Termin vorbei: nach dem Ende, ganztägig ab 18 Uhr', () => {
   assert.equal(terminVorbei({ datum: '2026-11-30' }, um('08:00')), true, 'gestern ganztägig');
   assert.equal(terminVorbei({ datum: '2026-12-02', uhrzeit: '07:00' }, um('23:00')), false);
   assert.equal(terminVorbei({}), false);
+});
+
+// ---------- 1.18 Home ----------
+test('Zurückrufen: Mailbox-Anrufe der letzten 7 Tage, bis abgehakt, angerufen oder dem Anrufer geschrieben', () => {
+  const ein = (id, x) => ({ id, richtung: 'ein', kanal: 'tel', tel: '+491700000001', zeit: '2026-12-18T08:00:00Z', status: 'vorgelegt', ...x });
+  const liste = [
+    ein('r1'),
+    ein('r2', { tel: '+491700000002', zurueckgerufen: '2026-12-18T09:00:00Z' }),
+    ein('r3', { tel: '+491700000003', vorlage: { entwuerfe: [{ kanal: 'tel', gesendet: '2026-12-18T09:00:00Z' }] } }),
+    ein('r4', { tel: '+491700000004' }), { id: 'a4', richtung: 'aus', kanal: 'wa', tel: '+49 170 0000004', zeit: '2026-12-18T09:00:00Z' },
+    ein('r5', { tel: '+491700000005', zeit: '2026-12-01T08:00:00Z' }),
+    ein('r6', { kanal: 'wa', tel: '+491700000006' }),
+    ein('r7', { tel: '+491700000007', status: 'nichtzugeordnet' }),
+    ein('r8', { tel: '+491700000008', zeit: '2026-12-18T10:00:00Z' })];
+  assert.deepEqual(rueckrufe(liste, { heute: '2026-12-18' }).map(e => e.id), ['r8', 'r1']);
+});
+test('Home: Termin in weniger als 60 Minuten rückt nach oben, Termine von heute nach Uhrzeit', () => {
+  const t = [{ id: 'a', datum: '2026-12-18', uhrzeit: '14:30' }, { id: 'b', datum: '2026-12-18', uhrzeit: '10:00' }, { id: 'c', datum: '2026-12-18', uhrzeit: '' }, { id: 'd', datum: '2026-12-19', uhrzeit: '09:00' }];
+  assert.deepEqual(termineHeute(t, '2026-12-18').map(x => x.id), ['c', 'b', 'a']);
+  assert.deepEqual(gleichDran(t, new Date('2026-12-18T09:20:00')), { t: t[1], min: 40 });
+  assert.equal(gleichDran(t, new Date('2026-12-18T08:50:00')), null, '70 Min: noch nicht');
+  assert.equal(gleichDran(t, new Date('2026-12-18T10:03:00')).min, -3, 'läuft gerade an');
+  assert.equal(gleichDran(t, new Date('2026-12-18T10:10:00')), null, 'schon 10 Min drin: nicht mehr oben');
 });

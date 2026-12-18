@@ -84,3 +84,28 @@ export function terminVorbei(t, jetzt = new Date()) {
   const ende = t.uhrzeit ? new Date(new Date(`${t.datum}T${t.uhrzeit}:00`).getTime() + (Number(t.dauerMin) || 60) * 60e3) : new Date(`${t.datum}T${GANZTAG_ENDE}:00`);
   return !isNaN(ende) && jetzt >= ende;
 }
+
+// ---------- Home (1.18): was heute dran ist ----------
+// Zurückrufen: eingegangene Anrufe auf die Mailbox der letzten 7 Tage, solange nicht erledigt.
+// Erledigt ist ein Anruf, wenn er abgehakt wurde, der Rückruf-Entwurf als „Angerufen“ markiert ist
+// oder du dem Anrufer danach selbst geschrieben hast (WhatsApp, Mail).
+export function rueckrufe(eingang, { heute = iso(new Date()) } = {}) {
+  const grenze = minusTage(heute, 7);
+  const aus = eingang.filter(e => e.richtung === 'aus');
+  return eingang.filter(e => e.richtung !== 'aus' && e.kanal === 'tel' && !e.zurueckgerufen && e.status !== 'nichtzugeordnet'
+      && tagVon(e.zeit) >= grenze
+      && !(e.vorlage?.entwuerfe || []).some(x => x.kanal === 'tel' && x.gesendet)
+      && !aus.some(a => a.zeit > e.zeit && partnerSchluessel(a) && partnerSchluessel(a) === partnerSchluessel(e)))
+    .sort((a, b) => b.zeit.localeCompare(a.zeit));
+}
+// Termine von heute, nach Uhrzeit, ganztägige zuerst
+export const termineHeute = (termine, heute = iso(new Date())) => termine.filter(t => t.datum === heute)
+  .sort((a, b) => (a.uhrzeit || '').localeCompare(b.uhrzeit || ''));
+// Beginnt ein Termin in weniger als 60 Minuten (oder läuft gerade an), rückt er ganz nach oben
+export function gleichDran(termine, jetzt = new Date(), minuten = 60) {
+  const heute = iso(jetzt);
+  return termine.filter(t => t.datum === heute && t.uhrzeit)
+    .map(t => ({ t, min: Math.round((new Date(`${t.datum}T${t.uhrzeit}:00`) - jetzt) / 60e3) }))
+    .filter(x => x.min >= -5 && x.min < minuten)
+    .sort((a, b) => a.min - b.min)[0] || null;
+}

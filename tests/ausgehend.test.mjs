@@ -79,6 +79,7 @@ test('Gesendete WhatsApp und Mails: Kontakt und Projekt aus dem Gespräch, kein 
   const start = await p.evaluate(() => document.querySelector('#inhalt').innerText);
   assert.doesNotMatch(start, /Bitte kurz prüfen|Nicht zugeordnet/);
   // im Verlauf des Projekts sichtbar
+  await p.click('.tab[data-tab="projekte"]');
   await p.click('[data-a="projekt"][data-id="p_b"]');
   await p.click('[data-klapp="verlauf"] summary');
   const verlauf = await p.textContent('[data-klapp="verlauf"]');
