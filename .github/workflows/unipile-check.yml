@@ -1,6 +1,6 @@
 name: Unipile prüfen (Diagnose)
 # Nur auf dem Diagnose-Branch. Gibt nur Status, Zeiten und Zahlen aus (Log ist öffentlich), keine Namen oder Nummern.
-# Lauf 2026-12-18 nach 1.17.1
+# Lauf 2026-12-18 nach 1.17.1 (2)
 on:
   push:
     branches: [claude/unipile-check-1797598294]
