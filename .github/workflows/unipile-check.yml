@@ -1,0 +1,37 @@
+name: Unipile prüfen (Diagnose)
+# Nur auf dem Diagnose-Branch. Gibt nur Status, Zeiten und Zahlen aus (Log ist öffentlich), keine Namen oder Nummern.
+on:
+  push:
+    branches: [claude/unipile-check-1797598294]
+    paths: ['.github/workflows/unipile-check.yml']
+jobs:
+  pruefen:
+    runs-on: ubuntu-latest
+    env:
+      APP_PASSWORT: ${{ secrets.APP_PASSWORT }}
+      UNIPILE_KEY: ${{ secrets.UNIPILE_KEY }}
+      ACC: ${{ secrets.UNIPILE_ACCOUNT_ID }}
+      DSN: ${{ secrets.UNIPILE_DSN }}
+      S: https://klaudi.armin-8b9.workers.dev
+    steps:
+      - name: Unipile direkt
+        run: |
+          U="${DSN:-https://api.unipile.com/v2}"; case "$U" in http*) ;; *) U="https://$U";; esac
+          echo "Key gesetzt: $([ -n "$UNIPILE_KEY" ] && echo ja || echo nein), Account gesetzt: $([ -n "$ACC" ] && echo ja || echo nein)"
+          echo "== Account"; curl -s -m 30 "$U/accounts/$ACC" -H "X-API-KEY: $UNIPILE_KEY" -H 'accept: application/json' -w '\nHTTP %{http_code}\n' > /tmp/a.txt; tail -1 /tmp/a.txt
+          head -n -1 /tmp/a.txt | jq -c '{status, type, object, created_at, sources: [.sources[]? | {status, id: (.id|tostring|.[0:4])}], connection_params_keys: (.connection_params|keys?), title, detail, error: (.error|tostring|.[0:200])}' 2>/dev/null || head -c 300 /tmp/a.txt
+          echo "== Accounts-Liste"; curl -s -m 30 "$U/accounts" -H "X-API-KEY: $UNIPILE_KEY" -H 'accept: application/json' -w '\nHTTP %{http_code}\n' > /tmp/l.txt; tail -1 /tmp/l.txt
+          head -n -1 /tmp/l.txt | jq -c '{n: (.items|length?), items: [.items[]? | {type, status: (.status // [.sources[]?.status]), unserer: (.id == env.ACC)}], title, detail}' 2>/dev/null || head -c 300 /tmp/l.txt
+          echo "== Webhooks"; curl -s -m 30 "$U/webhooks/endpoints" -H "X-API-KEY: $UNIPILE_KEY" -H 'accept: application/json' -w '\nHTTP %{http_code}\n' > /tmp/w.txt; tail -1 /tmp/w.txt
+          head -n -1 /tmp/w.txt | jq -c '{n: ((.items // .)|length?), items: [(.items // .)[]? | {klaudi: ((.url // "")|startswith(env.S)), events: .trigger_events, enabled, status, accounts: (.account_ids|length?)}], title, detail}' 2>/dev/null || head -c 300 /tmp/w.txt
+          echo "== Letzte Chats (nur Anzahl und Zeit)"; curl -s -m 30 "$U/$ACC/chats?limit=5" -H "X-API-KEY: $UNIPILE_KEY" -H 'accept: application/json' -w '\nHTTP %{http_code}\n' > /tmp/c.txt; tail -1 /tmp/c.txt
+          head -n -1 /tmp/c.txt | jq -c '{n: (.items|length?), zeiten: [.items[]? | (.timestamp // .updated_at // .last_message_at)], title, detail}' 2>/dev/null || head -c 300 /tmp/c.txt
+      - name: Über den klaudi-Server
+        run: |
+          t=$(curl -s -m 30 "$S/api/login" -H 'content-type: application/json' -d "{\"passwort\":\"$APP_PASSWORT\",\"geraet\":\"Diagnose GitHub\"}" | jq -r .token)
+          [ -z "$t" -o "$t" = null ] && { echo "Login fehlgeschlagen"; exit 0; }
+          H="x-klaudi-token: $t"
+          echo "== status"; curl -s -m 30 "$S/api/status" -H "$H" | jq -c '{version, unipile, whatsapp}'
+          echo "== verbindungen.unipile"; curl -s -m 30 "$S/api/verbindungen" -H "$H" | jq -c '.unipile | . + {zuletzt_iso: (if .zuletzt then (.zuletzt/1000|todate) else null end)}'
+          echo "== twilio/gmail zuletzt"; curl -s -m 30 "$S/api/verbindungen" -H "$H" | jq -c '{gmail: .gmail.zuletzt, twilio: (if .twilio.zuletzt then (.twilio.zuletzt/1000|todate) else null end)}'
+          curl -s -m 30 -X POST "$S/api/logout" -H "$H" >/dev/null
