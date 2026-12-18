@@ -57,6 +57,9 @@ async function geraet() {
     for (const [s, liste] of Object.entries(d)) for (const x of liste) await db.speichere(s, x);
   }, daten());
   await p.reload();
+  // 1.18: Prüfen als Kachel im Home, die Liste dahinter
+  await p.locator('[data-a="pruefen-auf"]').waitFor();
+  await p.click('[data-a="pruefen-auf"]');
   await p.locator('#pruefen').waitFor();
   return { ctx, p };
 }
@@ -192,17 +195,19 @@ test('Absender ausblenden: still abgelegt, nicht mehr unter Prüfen; in Einstell
   await ctx.close();
 });
 
-test('Leiste unten: Projekte · Kontakte · Sprechen · Kalender · Prüfen, große Tasten; Kalender mit Dauer-Knöpfen', async () => {
+test('Leiste unten: Home · Projekte · Sprechen · Kalender · Kontakte, große Tasten; Home-Kachel zählt; Kalender mit Dauer-Knöpfen', async () => {
   const { ctx, p } = await geraet();
   const tabs = await p.locator('.leiste > *').evaluateAll(xs => xs.map(x => ({ t: x.innerText.trim().replace(/\s+/g, ' '), w: x.getBoundingClientRect().width, h: x.getBoundingClientRect().height })));
-  assert.deepEqual(tabs.map(x => x.t.replace(/^\d+ /, '').replace(/ \d+$/, '')), ['Projekte', 'Kontakte', 'Sprechen', 'Kalender', 'Prüfen']);
+  assert.deepEqual(tabs.map(x => x.t.replace(/^\d+ /, '').replace(/ \d+$/, '')), ['Home', 'Projekte', 'Sprechen', 'Kalender', 'Kontakte']);
   for (const x of tabs) assert.ok(x.h >= 70 && x.w >= 64, JSON.stringify(x));
   const leiste = await p.locator('.leiste').boundingBox(), vh = await p.evaluate(() => innerHeight);
   assert.ok(leiste.y + leiste.height >= vh - 40, 'Leiste unten');
-  assert.equal(await p.locator('#k-home').count(), 0);
-  // Prüfen springt zur Prüfliste
-  await p.click('.tab[data-tab="kalender"]');
-  await p.click('#k-glocke');
+  assert.equal(await p.locator('#k-glocke').count(), 0, 'kein eigener Prüfen-Reiter mehr');
+  assert.equal(await p.locator('#k-zahl').innerText(), '6', 'Zahl am Home-Symbol');
+  // Zurück ins Home: Kachel mit Zahl, öffnet die Prüfliste
+  await p.click('[data-a="zurueck"]');
+  assert.match(await p.locator('[data-a="pruefen-auf"]').innerText(), /6\s*Bitte kurz prüfen/);
+  await p.click('[data-a="pruefen-auf"]');
   await p.locator('#pruefen').waitFor();
   // Termin: Dauer-Knöpfe
   await p.click('.tab[data-tab="kalender"]');

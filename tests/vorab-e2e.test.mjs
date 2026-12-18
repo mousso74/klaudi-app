@@ -66,7 +66,7 @@ test('Nach Tagen ohne App: Server-Vorlagen sofort, beantwortete Entwürfe abgele
   assert.equal(gefragt.filter(x => /Nachricht w\d/.test(x)).length, 5, 'die fünf ohne Vorlage fragt die App selbst');
   assert.ok(A.claudeMax <= 2, 'höchstens 2 gleichzeitig, waren ' + A.claudeMax);
   // Anzeige: offene Karte da, beantwortete nicht
-  await p.click('.tab[data-tab="projekte"]');
+  await p.click('#k-home'); await p.click('[data-a="pruefen-auf"]');
   await p.locator('#inhalt .zeile[data-id="v_offen"]').waitFor();
   assert.equal(await p.locator('#inhalt .zeile[data-id="v_beantwortet"]').count(), 0);
   assert.doesNotMatch(await p.locator('#inhalt').innerText(), /Fugenfarbe/);
@@ -91,6 +91,7 @@ test('Ausgeblendeter Absender (1.17): über „Ändern“ ausblenden, nächste N
   await p.goto(APP.url);
   await p.locator('#a-pw').waitFor();
   await p.fill('#a-pw', PASSWORT); await p.click('#a-ok');
+  await p.locator('[data-a="pruefen-auf"]').waitFor({ timeout: 15000 }); await p.click('[data-a="pruefen-auf"]');
   await p.locator('.zeile[data-id="r_1"]').waitFor({ timeout: 15000 });
   await p.click('.zeile[data-id="r_1"]');
   await p.click('#blatt [data-a="zuord-auf"]');
@@ -106,6 +107,7 @@ test('Ausgeblendeter Absender (1.17): über „Ändern“ ausblenden, nächste N
   assert.equal(r.ausgeblendet, true); assert.equal(r.projektId, 'p_r', 'im Projekt des Kontakts');
   await p.waitForTimeout(1500);
   assert.ok(!A.claude.some(c => /Text r_2/.test(JSON.stringify(c.body))), 'keine KI-Anfrage, weder Server noch App');
+  if (await p.locator('[data-a="pruefen-auf"]').count()) await p.click('[data-a="pruefen-auf"]');
   assert.equal(await p.locator('.gruppe .zeile[data-id="r_2"]').count(), 0, 'nicht unter Prüfen: ' + await p.locator('.zeile[data-id="r_2"]').evaluateAll(xs => xs.map(x => x.parentElement.className + '|' + x.parentElement.previousElementSibling?.textContent).join()));
   assert.deepEqual(fehler, []);
   await ctx.close();

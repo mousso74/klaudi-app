@@ -6,13 +6,13 @@ import { standVeraltet, zaehltFuerStand, STAND_THEMEN } from './stand.js';
 import { esc, KANAELE, ROLLEN, kuerzel, zeitKurz, isoTag, langDatum, wt, terminStart, sendeLink, bildVerkleinern, ics, dateiTeilenOderLaden, spracheStarten, vorlesen as vorlesenRoh, vorlesenServer, vorlesenStopp, vorlesenPause, vorlesenWeiter, vorleseZustand, audioEntsperren, liestVor, vorleseStatus, deutscheStimmen, stimmenLaden, stimmQualitaet, stimmName } from './hilfen.js';
 import { demoDaten } from './demo.js';
 import { nachrichtTeilen, beiwerkTitel } from './nachricht.js';
-import { kommunikation, projekteHeute, aufgabenHeute, ueberfaellig, terminVorbei, kuerzen, kommKurz, projektKurz } from './uebersicht.js';
+import { kommunikation, projekteHeute, aufgabenHeute, ueberfaellig, terminVorbei, kuerzen, kommKurz, projektKurz, rueckrufe, termineHeute, gleichDran } from './uebersicht.js';
 import { nachrichtText, standText, aufgabeText, aufgabenText, terminText, termineText, lesenBefehl, lesenAusAuswahl } from './vorlesen.js';
 import { vormerken, allesVormerken, anmelden, abgleichen, nehmen, lokalBehalten } from './sync.js';
 import { SERVER } from './config.js';
 import { kostenRechnen, kostenCsv, kostenEinstellungen, euro, STANDARD as KOSTEN_STANDARD, PREISE_STAND } from './kosten.js';
 
-const APP_VERSION = '1.17.0';
+const APP_VERSION = '1.18.0';
 const $ = s => document.querySelector(s);
 // Vorlesen mit der in den Einstellungen gewählten Stimme und dem Tempo dieses Geräts
 // Vorlesen: Server-Stimme (KugelAudio „Tanja“), wenn eingerichtet und gewählt; sonst oder bei Fehler die Stimme des Geräts
@@ -179,7 +179,7 @@ const inhalt = $('#inhalt');
 // ---------- Zustand ----------
 const S = {
   einst: {}, projekte: [], kontakte: [], eingang: [], termine: [], aufgaben: [],
-  tab: 'projekte', ansicht: null, // {typ:'projekt'|'kontakt', id}
+  tab: 'home', ansicht: null, // {typ:'projekt'|'kontakt', id}
   tagAuswahl: isoTag(new Date()), suche: '', laeuft: new Set(), archivAuf: false, standLaeuft: new Set(), listeAuf: {}, heuteAlle: {}
 };
 
@@ -306,13 +306,15 @@ function render() {
   if (n && document.activeElement !== n) { n.focus(); n.setSelectionRange(f, f); }
 }
 function zeichne() {
-  if (S.auswahl && (S.tab !== 'projekte' || S.ansicht)) S.auswahl = null;
+  if (S.auswahl && S.ansicht?.typ !== 'pruefen') S.auswahl = null;
   document.body.classList.toggle('waehlt', !!S.auswahl);
   document.querySelectorAll('.tab').forEach(b => b.classList.toggle('an', b.dataset.tab === S.tab && !S.ansicht));
   zeichneZahl();
   if (S.ansicht?.typ === 'projekt') return renderProjekt(S.ansicht.id);
   if (S.ansicht?.typ === 'kontakt') return renderKontakt(S.ansicht.id);
   if (S.ansicht?.typ === 'nz') return renderNichtZugeordnet();
+  if (S.ansicht?.typ === 'pruefen') return renderPruefen();
+  if (S.tab === 'home') return renderHome();
   if (S.tab === 'projekte') return renderStart();
   if (S.tab === 'kontakte') return renderKontakte();
   if (S.tab === 'kalender') return renderKalender();
@@ -483,9 +485,63 @@ const mehrZeile = (tab, weitere) => weitere ? `<button class="heute-mehr" data-a
   : S.heuteAlle[tab] ? `<button class="heute-mehr" data-a="heute-alle" data-tab="${tab}">Weniger zeigen</button>` : '';
 const uhrzeit = z => new Date(z).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
 
-function renderStart() {
+// ---------- Home (1.18): was heute dran ist – Prüfen · Zurückrufen · Heute · Projekte heute ----------
+function renderHome() {
+  const o = offen(), nz = nichtZugeordnet(), jetzt = new Date(), heute = isoTag(jetzt);
+  let h = `<p class="hm-datum">${langDatum(jetzt)}</p>`;
+  // Termin in weniger als 60 Minuten: eine Zeile ganz oben
+  const dran = gleichDran(S.termine, jetzt);
+  if (dran) { const p = projekt(dran.t.projektId);
+    h += `<button class="hm-dran" data-a="termin" data-id="${dran.t.id}">${ic('i-kal')}<span><b>${dran.min <= 0 ? 'Jetzt' : 'In ' + dran.min + ' Min'}: ${esc(dran.t.titel)}</b>${p ? `<small>${esc(p.name)} · ${dran.t.uhrzeit} Uhr</small>` : `<small>${dran.t.uhrzeit} Uhr</small>`}</span></button>`; }
+  h += abendKarte();
+  // 1. Prüfen
+  if (o.length || nz.length) {
+    const g = pruefGruppen(o), teile = [...g.gruppen.map(x => `${x.liste.length} ${x.name}`), g.info.length ? `${g.info.length} nur zur Info` : '', g.ohne.length ? `${g.ohne.length} ohne Projekt` : '', nz.length ? `${nz.length} nicht zugeordnet` : ''].filter(Boolean);
+    h += `<button class="hm-k hm-pr" data-a="pruefen-auf" id="pruefen"><span class="z">${o.length + nz.length}</span><span class="txt"><b>Bitte kurz prüfen</b>${esc(teile.slice(0, 3).join(' · '))}${teile.length > 3 ? ' …' : ''}</span><span class="hm-los">${ic('i-pfeil')}</span></button>`;
+  }
+  // 2. Zurückrufen
+  const rr = rueckrufe(S.eingang, { heute });
+  if (rr.length) {
+    h += `<div class="hm-k"><h3>Zurückrufen · ${rr.length}</h3>` + rr.slice(0, S.heuteAlle.rueckruf ? 99 : 4).map(e => {
+      const k = kontakt(e.kontaktId), name = k?.name || e.von || e.tel || 'Unbekannt', tel = e.tel || k?.tel || (/^\+?[\d\s/-]{6,}$/.test(e.von || '') ? e.von.replace(/[\s/-]/g, '') : '');
+      return `<div class="hm-r"><button class="hm-r-txt" data-a="eingang" data-id="${e.id}">${avatar(name, 'tel')}<span class="txt"><b>${esc(name)}</b><small>${zeitKurz(e.zeit)} · ${esc(e.vorlage?.zusammenfassung || e.text || 'Mailbox')}</small></span></button>
+        ${tel ? `<a class="hm-ruf" href="tel:${esc(tel)}" data-ruf="${e.id}" aria-label="${esc(name)} anrufen">${ic('i-tel')}</a>` : ''}<button class="hm-ok" data-a="rueckruf-ok" data-id="${e.id}" aria-label="Erledigt">${ic('i-haken')}</button></div>`; }).join('')
+      + (rr.length > 4 && !S.heuteAlle.rueckruf ? `<button class="mehr" data-a="heute-alle" data-tab="rueckruf">${rr.length - 4} weitere</button>` : '') + `</div>`;
+  }
+  // 3. Heute: Termine + heute fällige/überfällige Aufgaben
+  const th = termineHeute(S.termine, heute), { faellig, ueberfaellig: nU } = aufgabenHeute(S.aufgaben, { heute });
+  h += `<div class="hm-k"><h3>Heute<button data-a="tab" data-tab="kalender">Kalender ›</button></h3>`;
+  h += th.length ? th.map(terminZeile).join('') : `<div class="leer klein">Heute keine Termine.</div>`;
+  if (faellig.length) h += `<p class="hm-unter">Fällig${nU ? ` <small class="rot">${nU} überfällig</small>` : ''}</p>` + kuerzen(faellig, S.heuteAlle.kalender).zeigen.map(aufgabeZeile).join('');
+  h += `</div>`;
+  // 4. Projekte heute, aufklappbar
+  const laut = projekteHeute(S.projekte, daten(), { istNeu: ungelesen });
+  h += `<div class="hm-k"><h3>Projekte heute<button data-a="tab" data-tab="projekte">Alle Projekte ›</button></h3>`;
+  h += laut.length ? laut.map(x => {
+    const eintr = S.eingang.filter(e => e.projektId === x.p.id && e.richtung !== 'aus' && (isoTag(new Date(e.zeit)) === heute || ungelesen(e))).sort((a, b) => b.zeit.localeCompare(a.zeit)).slice(0, 4);
+    const ts = th.filter(t => t.projektId === x.p.id);
+    return `<details class="hm-p" ${S.homeAuf?.[x.p.id] ? 'open' : ''} data-pid="${x.p.id}"><summary>${ic('i-ordner')}<b>${esc(x.p.name)}</b>${x.neu ? `<span class="chip">${x.neu} neu</span>` : ts.length ? `<span class="chip">${ts.length === 1 ? '1 Termin' : ts.length + ' Termine'}</span>` : ''}<span class="pf">${ic('i-zurueck')}</span></summary>
+      <div class="hm-p-in">${ts.map(t => `<button data-a="termin" data-id="${t.id}"><b>${t.uhrzeit || 'ganzt.'}</b> ${esc(t.titel)}</button>`).join('')}
+      ${eintr.map(e => `<button data-a="eingang" data-id="${e.id}"><b>${esc(kontakt(e.kontaktId)?.name || e.von || KANAELE[e.kanal]?.name || '')}:</b> ${esc(e.vorlage?.titel || e.vorlage?.zusammenfassung || (e.text || '').slice(0, 60))}</button>`).join('')}
+      <button class="hm-p-los" data-a="projekt" data-id="${x.p.id}">Projekt öffnen ›</button></div></details>`; }).join('')
+    : `<div class="leer klein">Heute noch nichts los.</div>`;
+  h += `</div>`;
+  if (!S.projekte.length && !o.length) h += `<div class="leer">Noch keine Projekte. Lege eins unter „Projekte“ an oder füge dein Startpaket unter ••• → Einstellungen ein.</div>`;
+  inhalt.innerHTML = h;
+  inhalt.querySelectorAll('details.hm-p').forEach(d => d.ontoggle = () => { S.homeAuf = { ...(S.homeAuf || {}), [d.dataset.pid]: d.open }; });
+}
+// Prüfliste (vom Home aus): gebündelt je Projekt, Auswahl mehrerer
+function renderPruefen() {
   if (S.auswahl) { inhalt.innerHTML = auswahlHtml(); return; }
   const o = offen(), nz = nichtZugeordnet();
+  let h = `<button class="zurueck" data-a="zurueck">${ic('i-zurueck')}Home</button>`;
+  if (o.length) h += pruefenHtml(o);
+  if (nz.length) h += `<button class="plist nz" data-a="nz-liste"><span class="ordner">${ic('i-ordner')}</span><span class="txt"><b>Nicht zugeordnet</b><small>Zuordnen, neues Projekt oder nicht speichern</small></span><span class="anz neu">${nz.length}</span></button>`;
+  if (!o.length && !nz.length) h += `<div class="leer"><b>Alles geprüft.</b></div>`;
+  inhalt.innerHTML = h;
+}
+
+function renderStart() {
   const q = S.suche.trim();
   const alle = S.projekte.filter(p => !q || treffer(q, projektFelder(p))).map(p => {
     const eintr = S.eingang.filter(e => e.projektId === p.id).sort((a, b) => b.zeit.localeCompare(a.zeit));
@@ -494,27 +550,10 @@ function renderStart() {
   const abc = (a, b) => a.p.name.localeCompare(b.p.name, 'de');
   const aktiv = alle.filter(x => x.p.status !== 'abgeschlossen').sort(abc);
   const archiv = alle.filter(x => x.p.status === 'abgeschlossen').sort(abc);
-  // Heute: das lauteste Projekt zuerst (meiste Nachrichten, Notizen und Termine heute)
-  const laut = q ? [] : projekteHeute(S.projekte, daten(), { istNeu: ungelesen });
-  let h = abendKarte();
-  if (!q) {
-    if (o.length) h += pruefenHtml(o);
-    if (nz.length) h += `<button class="plist nz" data-a="nz-liste"><span class="ordner">${ic('i-ordner')}</span><span class="txt"><b>Nicht zugeordnet</b><small>Zuordnen, neues Projekt oder nicht speichern</small></span><span class="anz neu">${nz.length}</span></button>`;
-    if (S.projekte.length) {
-      h += `<p class="label">Heute</p>`;
-      const { zeigen, weitere } = kuerzen(laut, S.heuteAlle.projekte);
-      h += laut.length ? zeigen.map(x => `<button class="plist kurz" data-a="projekt" data-id="${x.p.id}">
-        <span class="ordner">${ic('i-ordner')}</span>
-        <span class="txt"><b>${esc(x.p.name)}</b><small>${esc(projektKurz(x, S.aufgaben.filter(a => a.projektId === x.p.id && !a.erledigt).length))}</small></span>
-        ${x.neu ? `<span class="chip">Neu</span>` : ''}</button>`).join('') + mehrZeile('projekte', weitere)
-        : `<div class="leer klein">Heute noch nichts los.</div>`;
-    }
-    if (!o.length && !nz.length && !h && !S.projekte.length) h += `<div class="leer"><b>Alles erledigt.</b><br>Frag klaudi über den Sprech-Knopf unten oder halte etwas fest${waDirekt() ? '. WhatsApp kommt von selbst rein' : ''}.</div>`;
-  }
+  let h = '';
   h += `<p class="label">${q ? aktiv.length + archiv.length + ' Treffer' : 'Alle Projekte'} <button data-a="neues-projekt">+ Neu</button></p>`;
   h += sucheFeld('Name, Straße, Nummer, Firma oder Thema');
-  const auf = listeOffen('projekte', !laut.length);
-  if (!q && S.projekte.length) h += klappZeile('projekte', 'i-ordner', `${aktiv.length} ${aktiv.length === 1 ? 'laufendes Projekt' : 'laufende Projekte'}`, `A bis Z${archiv.length ? ', ' + archiv.length + ' abgeschlossen' : ''}`, auf);
+  const auf = true;
   if (!alle.length) h += q ? `<div class="leer">Nichts gefunden. Frag klaudi per Sprache, dort zählen auch Nachrichten.</div>` : `<div class="leer">Noch keine Projekte. Lege eins an oder füge dein Startpaket unter ••• → Einstellungen ein.</div>`;
   const zeile = ({ p, eintr, letzt, neu }) => `<button class="plist ${p.status === 'abgeschlossen' ? 'ohne' : ''}" data-a="projekt" data-id="${p.id}">
       <span class="ordner">${ic('i-ordner')}</span>
@@ -538,7 +577,7 @@ function renderStart() {
 
 function renderNichtZugeordnet() {
   const nz = nichtZugeordnet();
-  let h = `<button class="zurueck" data-a="zurueck">${ic('i-zurueck')}Projekte</button>
+  let h = `<button class="zurueck" data-a="zurueck">${ic('i-zurueck')}${S.ansicht?.zurueckZu ? 'Prüfen' : S.tab === 'home' ? 'Home' : 'Projekte'}</button>
     <div class="projektkopf"><span class="ordner gross">${ic('i-ordner')}</span><span class="txt"><b>Nicht zugeordnet</b><small>klaudi hat keinen Bezug zu einem Projekt gefunden</small></span></div>`;
   if (!nz.length) h += `<div class="leer">Nichts offen.</div>`;
   for (const e of nz) {
@@ -561,7 +600,7 @@ function renderProjekt(id) {
   const offeneA = S.aufgaben.filter(a => a.projektId === id && !a.erledigt);
   const bet = (p.beteiligte || []).map(b => ({ b, k: kontakt(b.kontaktId) })).filter(x => x.k);
   // 1. Projektdefinition
-  let h = `<button class="zurueck" data-a="zurueck">${ic('i-zurueck')}Projekte</button>
+  let h = `<button class="zurueck" data-a="zurueck">${ic('i-zurueck')}${S.tab === 'home' ? 'Home' : 'Projekte'}</button>
     <div class="projektkopf"><span class="ordner gross">${ic('i-ordner')}</span><span class="txt"><b>${esc(p.name)}</b><small>${esc([p.status || 'läuft', p.adresse].filter(Boolean).join(' · '))}</small></span>
     <button class="knopf klein" data-a="projekt-bearbeiten" data-id="${id}">Bearbeiten</button></div>`;
   const def = [['Auftraggeber', p.auftraggeber], ['Art', p.art], ['Eckdaten', p.notiz], ['Kurznamen', kurznamen(p).join(', ')], ['Regeln', p.regeln]].filter(([, v]) => v);
@@ -1729,7 +1768,7 @@ function einstellungenBlatt() {
   $('#e-demo') && ($('#e-demo').onclick = async () => {
     const d = demoDaten();
     for (const s of Object.keys(d)) for (const o of d[s]) await speichern(s, o);
-    toast('Beispieldaten geladen.'); blattZu(); S.ansicht = null; S.tab = 'projekte'; render();
+    toast('Beispieldaten geladen.'); blattZu(); S.ansicht = null; S.tab = 'home'; render();
     if (kiBereit()) for (const e of d.eingang) einordnen(S.eingang.find(x => x.id === e.id));
   });
   $('#e-neuladen') && ($('#e-neuladen').onclick = async () => {
@@ -1758,7 +1797,7 @@ async function startpaketLaden(code) {
       await speichern(s, alt ? { ...o, ...alt, beteiligte: alt.beteiligte?.length ? alt.beteiligte : o.beteiligte } : o);
     }
     toast(`Startpaket geladen: ${(p.projekte || []).length} Projekte, ${(p.kontakte || []).length} Kontakte.`, 4000);
-    blattZu(); S.ansicht = null; S.tab = 'projekte'; render();
+    blattZu(); S.ansicht = null; S.tab = 'home'; render();
     return true;
   } catch (err) {
     toast('Der Code ist unvollständig oder beschädigt.', 4000);
@@ -2102,11 +2141,6 @@ async function gmailVerbinden() {
 
 // ---------- Ereignisse ----------
 document.querySelectorAll('.tab').forEach(b => b.onclick = () => { S.tab = b.dataset.tab; S.ansicht = null; S.suche = ''; render(); inhalt.scrollTop = 0; });
-// „Prüfen“ unten: zur gebündelten Prüfliste auf der Startseite
-$('#k-glocke').onclick = () => {
-  S.tab = 'projekte'; S.ansicht = null; S.suche = ''; render();
-  const z = $('#pruefen'); if (z) z.scrollIntoView({ block: 'start' }); else { inhalt.scrollTop = 0; toast('Nichts offen.'); }
-};
 $('#f-sprechen').onclick = () => sprechModus();
 $('#f-mehr').onclick = mehrMenue;
 
@@ -2148,7 +2182,11 @@ document.addEventListener('click', async ev => {
     case 'rf-wahl': { const e = S.eingang.find(x => x.id === id); blattZu(); await rueckfrageAntwort(e, b.dataset.p); break; }
     case 'rf-keine': { const e = S.eingang.find(x => x.id === id); e.status = 'nichtzugeordnet'; await speichern('eingang', e); blattZu(); render(); break; }
     case 'rf-sprechen': rueckfrageSprechen(S.eingang.find(x => x.id === id)); break;
-    case 'nz-liste': S.ansicht = { typ: 'nz' }; render(); inhalt.scrollTop = 0; break;
+    case 'nz-liste': S.ansicht = { typ: 'nz', zurueckZu: S.ansicht?.typ === 'pruefen' ? S.ansicht : null }; render(); inhalt.scrollTop = 0; break;
+    case 'pruefen-auf': S.ansicht = { typ: 'pruefen' }; render(); inhalt.scrollTop = 0; break;
+    case 'tab': S.tab = b.dataset.tab; S.ansicht = null; S.suche = ''; render(); inhalt.scrollTop = 0; break;
+    case 'rueckruf-ok': { const e = S.eingang.find(x => x.id === id); if (!e) break;
+      await mitRueckgaengig([id], async () => { await speichern('eingang', { ...e, zurueckgerufen: new Date().toISOString() }); }, 'Erledigt: ' + (kontakt(e.kontaktId)?.name || e.von || e.tel || 'Anruf')); break; }
     case 'nz-neu': {
       const e = S.eingang.find(x => x.id === id);
       const name = e.vorlage?.neues_projekt?.name || prompt('Name des neuen Projekts', '');

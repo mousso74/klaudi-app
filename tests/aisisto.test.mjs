@@ -45,7 +45,10 @@ async function geraet({ init } = {}) {
   await p.click('#a-lokal');
   await p.fill('#e-key', 'sk-ant-test'); await p.fill('#e-name', 'Test Nutzer');
   await p.fill('#e-paket', startpaket()); await p.click('#e-paket-ok');
+  // 1.18: Start ist „Home“; Projektliste unter „Projekte“
+  await p.click('.tab[data-tab="projekte"]');
   await text(p, 'Testhaus Alpha');
+  await p.click('#k-home');
   await p.evaluate(() => document.querySelector('#blatt').hidden || document.querySelector('#blatt [data-a="zu"]')?.click());
   await p.click('#f-mehr'); await p.click('#blatt [data-m="einst"]');
   if (!(await p.inputValue('#e-key'))) await p.fill('#e-key', 'sk-ant-test');
@@ -63,6 +66,12 @@ async function erfassen(p, { kanal = 'wa', von = '', text: t }) {
   if (von) await p.fill('#f-von', von);
   await p.fill('#f-text', t);
   await p.click('[data-a="f-speichern"]');
+}
+// 1.18: Prüfliste steht hinter der Kachel im Home
+async function pruefliste(p) {
+  await p.click('#k-home');
+  await p.locator('[data-a="pruefen-auf"]').waitFor({ timeout: 6000 });
+  await p.click('[data-a="pruefen-auf"]');
 }
 const warteBis = (fn, ms = 6000) => new Promise((ok, nein) => { const t0 = Date.now(); const lauf = async () => { try { if (await fn()) return ok(); } catch {} if (Date.now() - t0 > ms) return nein(new Error('Zeit abgelaufen')); setTimeout(lauf, 150); }; lauf(); });
 
@@ -97,6 +106,7 @@ test('Rückfrage: unsicher → höchstens drei Projekte zur Wahl, Antwort wird g
   p.antwort = () => vorlage({ projekt_id: '', titel: 'Estrich-Frage', zusammenfassung: 'Wann kommt der Estrich?', sicherheit: 0.6,
     rueckfrage: { frage: 'Zu welchem Projekt gehört das?', optionen: [{ text: 'Testhaus Alpha', projekt_id: 'p_a' }, { text: 'Testhaus Beta', projekt_id: 'p_b' }, { text: 'Erfunden', projekt_id: 'p_gibtsnicht' }] } });
   await erfassen(p, { kanal: 'memo', text: 'Estrich muss noch bestellt werden.' });
+  await pruefliste(p);
   await sichtbar(p, '.karte.frage');
   await text(p, 'Zu welchem Projekt gehört das?');
   assert.equal(await p.locator('.karte.frage [data-a="rf-wahl"]').count(), 2, 'nur echte Projekte');
@@ -117,6 +127,7 @@ test('Nicht zugeordnet und „Nicht speichern“: Sperre gilt ab der nächsten N
   const { ctx, p } = await geraet();
   p.antwort = () => vorlage({ titel: 'Werbung Fenster', zusammenfassung: 'Werbung für Fenster', sicherheit: 0.2 });
   await erfassen(p, { von: 'Fenster Rabatt', text: 'Nur heute: Fenster 50 % günstiger!' });
+  await pruefliste(p);
   await sichtbar(p, '[data-a="nz-liste"]');
   await p.click('[data-a="nz-liste"]');
   await text(p, 'Werbung für Fenster');
@@ -225,9 +236,9 @@ test('Baustellentauglich: große Schrift und daumengroße Tasten auf allen Seite
   assert.ok((await groesse('#f-sprechen')).h >= 64, '#f-sprechen ist daumengroß');
   assert.ok((await groesse('#f-sprechen .mik')).h >= 80, 'Mikrofon 84 px');
   assert.ok((await groesse('#f-mehr')).h >= 44, '#f-mehr mindestens 44 px');
-  assert.ok((await groesse('#k-glocke')).h >= 70, 'Prüfen unten groß');
+  assert.ok((await groesse('#k-home')).h >= 70, 'Home unten groß');
   assert.equal(await p.$eval('.sch-txt', el => el.scrollWidth <= el.clientWidth), true, '„Tippen zum Sprechen“ wird nicht abgeschnitten');
-  for (const t of ['projekte', 'kontakte', 'kalender']) {
+  for (const t of ['home', 'projekte', 'kontakte', 'kalender']) {
     await p.click(`.tab[data-tab="${t}"]`);
     assert.ok((await groesse(`.tab[data-tab="${t}"]`)).h >= 70);
     // keine Schrift im Inhalt unter 14 px, nichts ragt seitlich heraus
@@ -252,6 +263,7 @@ test('Wochentag und Kollision werden nachgerechnet und gewarnt', async () => {
     entwuerfe: [{ kontakt_id: 'k_1', empfaenger: 'Erika Elektro', kanal: 'wa', betreff: '', text: 'Passt, Freitag, den 3.12.2026 um 8 Uhr.' }],
     termine: [{ titel: 'Elektro Nacharbeit', datum: isoIn(3), uhrzeit: '10:30', dauer_min: 0, notiz: '', kontakt_id: 'k_1', ersetzt_termin_id: '' }] });
   await erfassen(p, { von: 'Erika Elektro', text: 'Können wir Freitag machen?' });
+  await pruefliste(p);
   await text(p, 'Bitte kurz prüfen');
   await p.click('.gruppe [data-a="eingang"]:has-text("Erika Elektro")');
   await text(p, 'ist ein Donnerstag');
@@ -330,6 +342,7 @@ test('Abfragen per Sprache: Antwort mit Quelle, Nachricht senden, Termin eintrag
 
 test('Suche über Name, Straße, Nummer; Archiv; Abendfrage; Einstellungen', async () => {
   const { ctx, p } = await geraet();
+  await p.click('.tab[data-tab="projekte"]');
   await p.fill('#suche', 'Musterweg 2');
   await p.waitForTimeout(200);
   let h = await inhalt(p);
@@ -353,6 +366,7 @@ test('Suche über Name, Straße, Nummer; Archiv; Abendfrage; Einstellungen', asy
   await p.click('#f-mehr'); await p.click('#blatt [data-m="einst"]');
   await p.check('#e-abend'); await p.fill('#e-abend-zeit', '00:00'); await p.check('#e-vorlesen');
   await p.click('#e-ok');
+  await p.click('#k-home');
   await text(p, 'Noch etwas vom Tag festhalten?');
   const ein = await p.evaluate(async () => (await import('/js/db.js')).einstellungen());
   assert.equal(ein.abendfrage.an, true); assert.equal(ein.abendfrage.uhrzeit, '00:00'); assert.equal(ein.vorlesenAuto, true);
@@ -384,6 +398,7 @@ test('Vorlesen: Knopf an jeder Vorlage, beste Stimme automatisch, Stimme und Tem
   p.antwort = () => vorlage({ projekt_id: 'p_a', kontakt_id: 'k_1', titel: 'Abnahme', zusammenfassung: 'Erika fragt, ob die Abnahme Freitag passt.', sicherheit: 0.95, antwort_noetig: true,
     entwuerfe: [{ kontakt_id: 'k_1', empfaenger: 'Erika Elektro', kanal: 'wa', betreff: '', text: 'Freitag passt.' }] });
   await erfassen(p, { von: 'Erika Elektro', text: 'Passt Freitag für die Abnahme?' });
+  await pruefliste(p);
   // 1.17: Prüfliste kompakt, Vorlesen oben in der geöffneten Nachricht (lang drücken liest auch in der Liste)
   await sichtbar(p, '.gruppe [data-a="eingang"]');
   await p.click('.gruppe [data-a="eingang"]');
@@ -482,6 +497,7 @@ test('Projektseite: Definition, Stand mit Quelle und eigener Aussage, kompakte Z
 test('Aufgaben: Tippen öffnet, Erledigt mit Rückgängig, erledigte eingeklappt, klaudi schlägt Erledigen vor', async () => {
   const { ctx, p } = await geraet();
   p.antwort = () => ({ punkte: [] });
+  await p.click('.tab[data-tab="projekte"]');
   await p.click('[data-a="projekt"]:has-text("Testhaus Alpha")');
   await p.click('[data-a="projekt-aufgaben"]');
   await p.click('#blatt [data-a="aufgabe-neu"]');
@@ -515,6 +531,7 @@ test('Aufgaben: Tippen öffnet, Erledigt mit Rückgängig, erledigte eingeklappt
   await erfassen(p, { von: 'Erika Elektro', text: 'Kabel im EG liegt.' });
   await warteBis(async () => (await eingang(p)).some(e => e.status === 'vorgelegt'));
   assert.match(JSON.stringify(p.claude.find(c => c.art === 'ordnen' && JSON.stringify(c.body).includes('Kabel im EG liegt')).body), /OFFENE AUFGABEN:[^\]]*Kabel EG verlegen/);
+  await pruefliste(p);
   await text(p, 'Erledigt?');
   assert.ok(!(await aufg()).find(a => a.id === kabel.id).erledigt, 'ohne Freigabe nicht erledigt');
   await p.click('[data-a="eingang"]:has-text("Erika Elektro")');
@@ -533,6 +550,7 @@ test('Nachricht mit neuer Mail-Adresse: Kontakt mit einem Tipp ergänzen statt A
     vermerke: [{ art: 'Info', text: 'Neue Mail: erika.neu@elektro-test.de' }], aufgaben: [{ text: 'E-Mail erika.neu@elektro-test.de beim Kontakt hinterlegen', faellig: '' }, { text: 'Angebot Elektro prüfen', faellig: '' }] });
   await erfassen(p, { von: 'Erika Elektro', text: 'Meine neue Mail ist erika.neu@elektro-test.de' });
   await warteBis(async () => (await eingang(p)).some(e => e.status === 'vorgelegt'));
+  await pruefliste(p);
   await p.click('[data-a="eingang"]:has-text("Erika Elektro")');
   // Vor dem Übernehmen: Vorschau mit Hinweis, Kontakt ergänzen mit einem Tipp
   await text(p, 'Wird auch angelegt');
@@ -550,6 +568,7 @@ test('Nachricht mit neuer Mail-Adresse: Kontakt mit einem Tipp ergänzen statt A
   await warteBis(async () => (await aufg()).length === 1);
   assert.equal((await aufg())[0].text, 'Angebot Elektro prüfen');
   // Wieder öffnen (über den Verlauf im Projekt): „Fertig“, Aufgabe antippbar, Erledigt führt zurück zur Nachricht
+  await p.click('.tab[data-tab="projekte"]');
   await p.click('[data-a="projekt"]:has-text("Testhaus Alpha")');
   await p.click('details.klapp summary:has-text("Verlauf")');
   await p.click('details.klapp [data-a="eingang"]:has-text("Erika Elektro")');
@@ -610,6 +629,7 @@ test('Doppelte Kontakte: gleiche Handynummer automatisch, gleicher Name als Vors
 test('Sprechen auf der Projektseite: Projekt gesetzt und sichtbar, lässt sich abwählen', async () => {
   const { ctx, p } = await geraet();
   p.antwort = () => ({ punkte: [] });
+  await p.click('.tab[data-tab="projekte"]');
   await p.click('[data-a="projekt"]:has-text("Testhaus Beta")');
   await p.click('#f-sprechen');
   await sichtbar(p, '#zh-gilt');

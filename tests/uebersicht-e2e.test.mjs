@@ -70,21 +70,26 @@ async function geraet(mehr = null, uhr = '') {
 }
 const inhaltText = p => p.locator('#inhalt').innerText();
 
-test('Projekte: oben das lauteste Projekt von heute, darunter die Liste eingeklappt mit Suche', async () => {
+test('Home (1.18): „Projekte heute“ das lauteste zuerst, aufklappbar; Reiter Projekte ist die ganze Liste mit Suche', async () => {
   const { ctx, p } = await geraet();
   await p.getByText('Laut Straße 1').first().waitFor();
-  const heute = await p.locator('#inhalt > .plist[data-a="projekt"]').evaluateAll(l => l.map(x => x.querySelector('b').textContent));
+  const heute = await p.locator('#inhalt details.hm-p summary b').allInnerTexts();
   assert.deepEqual(heute, ['Laut Straße 1', 'Leise Weg 2'], 'Laut (4 heute) vor Leise (1 heute, aber neuer)');
-  assert.match(await inhaltText(p), /Laut Straße 1\s*4 Nachrichten · 1 Aufgabe/);
-  assert.doesNotMatch(await inhaltText(p), /Gerüst steht|Passt/, 'Heute zeigt keinen Nachrichtentext');
-  assert.doesNotMatch(await inhaltText(p), /Still Gasse 3/, 'gestern aktiv: nur in der eingeklappten Liste');
-  await p.click('[data-a="liste-klapp"][data-tab="projekte"]');
-  assert.match(await inhaltText(p), /Still Gasse 3/);
-  await p.click('[data-a="liste-klapp"][data-tab="projekte"]');
-  assert.doesNotMatch(await inhaltText(p), /Still Gasse 3/);
+  assert.doesNotMatch(await inhaltText(p), /Still Gasse 3/, 'gestern aktiv: nicht im Home');
+  // aufklappen zeigt, was heute reinkam, und führt ins Projekt
+  await p.click('details.hm-p:has-text("Laut Straße 1") summary');
+  await p.locator('details.hm-p[open] [data-a="projekt"]').waitFor();
+  await p.click('details.hm-p[open] [data-a="projekt"]');
+  await p.locator('.projektkopf').first().waitFor();
+  assert.match(await p.locator('[data-a="zurueck"]').first().innerText(), /Home/);
+  // Reiter Projekte: alle, A bis Z, Suche
+  await p.click('.tab[data-tab="projekte"]');
+  const alle = await p.locator('#inhalt .plist[data-a="projekt"] b').allInnerTexts();
+  assert.deepEqual(alle, [...alle].sort((a, b) => a.localeCompare(b, 'de')), 'A bis Z');
+  assert.ok(alle.includes('Still Gasse 3'));
+  assert.doesNotMatch(await inhaltText(p), /Bitte kurz prüfen/, 'Prüfen steht im Home, nicht hier');
   await p.fill('#suche', 'Still');
-  await p.getByText('Still Gasse 3').first().waitFor();
-  assert.match(await inhaltText(p), /1 Treffer/);
+  await p.getByText('1 Treffer').first().waitFor();
   assert.deepEqual(p.fehler, []);
   await ctx.close();
 });

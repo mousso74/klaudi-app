@@ -123,6 +123,7 @@ async function geraet() {
   await p.click('#a-lokal');
   await p.fill('#e-key', 'sk-ant-test'); await p.fill('#e-name', 'Test Nutzer');
   await p.fill('#e-paket', startpaket()); await p.click('#e-paket-ok');
+  await p.click('.tab[data-tab="projekte"]');
   await p.getByText('Testhaus Alpha').first().waitFor();
   await p.evaluate(() => document.querySelector('#blatt').hidden || document.querySelector('#blatt [data-a="zu"]')?.click());
   await p.click('#f-mehr'); await p.click('#blatt [data-m="einst"]');
@@ -244,7 +245,7 @@ test('Langes Drücken liest vor (Nachricht, Projekt, Termin, Aufgabe), kurzes Ti
     pr.stand = { bis: '9999', zeit: new Date().toISOString(), punkte: [{ id: 's1', thema: 'Stand Bau', text: 'Elektro im EG fertig', quellen: [] }, { id: 's2', thema: 'Offene Punkte', text: 'Tür kommt KW 50', quellen: [] }] };
     await db.speichere('projekte', pr);
   });
-  await p.reload(); await p.locator('[data-a="projekt"]').first().waitFor();
+  await p.reload(); await p.click('.tab[data-tab="projekte"]'); await p.locator('[data-a="projekt"]').first().waitFor();
   await p.click('[data-a="projekt"]:has-text("Testhaus Alpha")');
   await p.locator('.stand-punkt').first().waitFor();
   await halten(p, '.stand-punkt');
@@ -270,6 +271,8 @@ test('Langes Drücken liest vor (Nachricht, Projekt, Termin, Aufgabe), kurzes Ti
   await p.click('#blatt [data-a="zu"]');
   await p.click('.tab[data-tab="kalender"]');
   const tag = await p.evaluate(async () => (await import('/js/db.js')).db.alle('termine').then(l => l[0].datum));
+  // Termin liegt je nach Wochentag in der nächsten Woche
+  if (!(await p.locator(`[data-a="tag"][data-d="${tag}"]`).count())) await p.click('[data-a="woche"][data-d="7"]');
   await halten(p, `[data-a="tag"][data-d="${tag}"]`);
   assert.match(await gelesen(p), /^Ein Termin, \w+ \d+\. \w+\. 10:00 Uhr: Abnahme Elektro/);
   // Kontakte: gedrückt halten → letzte Nachricht des Kontakts
@@ -303,7 +306,8 @@ test('Lautsprecher-Taste und Abspielbalken arbeiten zusammen', async () => {
   await p.click('.kanaele button[data-kanal="wa"]');
   await p.fill('#f-von', 'Erika Elektro'); await p.fill('#f-text', 'Wann ist die Abnahme?');
   await p.click('[data-a="f-speichern"]');
-  // 1.17: Liste kompakt, Vorlesen sitzt oben in der Prüfkarte
+  // 1.17: Liste kompakt, Vorlesen sitzt oben in der Prüfkarte; 1.18: Prüfliste hinter der Kachel im Home
+  await p.click('#k-home'); await p.click('[data-a="pruefen-auf"]');
   await p.click('.gruppe .zeile[data-a="eingang"]:has-text("Erika Elektro")');
   await p.locator('#blatt [data-a="vorlesen"]').waitFor();
   await p.click('#blatt [data-a="vorlesen"]');
