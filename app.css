@@ -29,7 +29,7 @@ svg{display:block}
 .rund i{position:absolute;top:-2px;right:-2px;background:var(--o);color:var(--asphalt);font-style:normal;font-size:.72em;font-weight:700;min-width:19px;height:19px;padding:0 4px;border-radius:10px;display:flex;align-items:center;justify-content:center;border:2px solid #fff}
 
 /* Untere Leiste (1.17): vier Reiter à ~75×72 px, Sprechen 84 px in der Mitte */
-.leiste{display:grid;grid-template-columns:1fr 1fr 1.15fr 1fr 1fr;align-items:end;gap:4px;padding:8px 10px calc(10px + var(--unten));border-top:1px solid #eee;background:#fff}
+.leiste{position:relative;z-index:10;transform:translateZ(0);display:grid;grid-template-columns:1fr 1fr 1.15fr 1fr 1fr;align-items:end;gap:4px;padding:8px 10px calc(10px + var(--unten));border-top:1px solid #eee;background:#fff}
 .tab{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;border-radius:16px;min-height:72px;font-weight:700;font-size:14px;color:var(--l)}
 .tab svg{width:32px;height:32px}
 .tab.an{background:var(--fl);color:var(--asphalt)}
@@ -39,7 +39,8 @@ svg{display:block}
 .sprech .mik{width:84px;height:84px;flex-basis:84px;margin-top:-34px;border:4px solid #fff;box-shadow:0 6px 18px rgba(255,107,53,.45)}
 .sprech .mik svg{width:38px;height:38px}
 
-.inhalt{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:2px 16px 20px;display:flex;flex-direction:column;gap:10px}
+/* 1.18.1: eigene Ebene unter der Leiste, damit Safari den Inhalt nie über den Sprechen-Knopf malt; unten Platz für den Knopf */
+.inhalt{flex:1;overflow-y:auto;position:relative;z-index:0;padding:2px 16px 48px;display:flex;flex-direction:column;gap:10px}
 /* Zeilen im Inhalt nie zusammenstauchen: sonst überlappen mehrzeilige Einträge (min-height + flex-shrink) */
 .inhalt>*{flex-shrink:0}
 

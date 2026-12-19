@@ -120,3 +120,29 @@ test('Projekte heute aufklappbar; Prüfen-Kachel führt zur Liste und verschwind
   assert.deepEqual(p.fehler, []);
   await ctx.close();
 });
+
+test('Sprechen-Knopf liegt immer über dem Inhalt, auch beim Scrollen; unten genug Platz für den letzten Eintrag', async () => {
+  const { ctx, p } = await geraet();
+  // viele Projekte, damit die Seiten scrollen
+  await p.evaluate(async () => { const { db } = await import('/js/db.js'); for (let i = 0; i < 25; i++) await db.speichere('projekte', { id: 'p_x' + i, name: 'Langes Projekt ' + i, status: 'läuft', beteiligte: [], vermerke: [] }); });
+  await p.reload(); await p.locator('.hm-k').first().waitFor();
+  const oben = async () => p.evaluate(() => {
+    const m = document.querySelector('#f-sprechen .mik, #f-sprechen').getBoundingClientRect();
+    // oberer Rand des Kreises (über der Leiste) und Mitte
+    return [[m.left + m.width / 2, m.top + 8], [m.left + m.width / 2, m.top + m.height / 2], [m.left + 14, m.top + m.height / 2]]
+      .every(([x, y]) => document.getElementById('f-sprechen').contains(document.elementFromPoint(x, y)));
+  });
+  for (const tab of ['home', 'projekte', 'kalender', 'kontakte']) {
+    await p.click(`.tab[data-tab="${tab}"]`); await p.waitForTimeout(150);
+    for (const y of [0, 120, 400, 99999]) {
+      await p.evaluate(y => { document.querySelector('#inhalt').scrollTop = y; }, y); await p.waitForTimeout(60);
+      assert.ok(await oben(), `${tab}, gescrollt ${y}: Knopf verdeckt`);
+    }
+  }
+  // ganz unten: letzter Projekteintrag endet über dem Kreis
+  await p.click('.tab[data-tab="projekte"]'); await p.evaluate(() => { document.querySelector('#inhalt').scrollTop = 99999; }); await p.waitForTimeout(100);
+  const [letzt, kreis] = await p.evaluate(() => [[...document.querySelectorAll('#inhalt [data-a="projekt"]')].at(-1).getBoundingClientRect().bottom, document.querySelector('#f-sprechen .mik').getBoundingClientRect().top]);
+  assert.ok(letzt <= kreis + 1, `letzter Eintrag (${letzt}) ragt unter den Kreis (${kreis})`);
+  assert.deepEqual(p.fehler, []);
+  await ctx.close();
+});
